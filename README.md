@@ -31,6 +31,8 @@ v0.2 新增：
 - 可视化设置界面（托盘"设置…"）：通用 / 场景 / 动作 三页签，编辑在内存副本上进行，保存整体落盘
 - 内置 CMD / PowerShell 终端动作（普通 + 管理员四种）
 - 动作包导入导出（见下文"动作包"）
+- 开机自启（设置通用页开关，免管理员；程序移动位置后自动跟随修正）
+- 界面主题：跟随系统 / 深色 / 浅色（设置通用页切换，保存后立即生效）
 
 ## 快速开始
 
@@ -77,8 +79,10 @@ dotnet publish F:\C-Code\MySelf\Decklet\src\Decklet.App -c Release -r win-x64 --
 2. 直接编辑 `settings.json`：
 
 ```json
-{ "version": 1, "hotkey": "Ctrl+;", "panel": { "columns": 6, "buttonSize": 80, "opacity": 0.97 } }
+{ "version": 1, "hotkey": "Ctrl+;", "theme": "system", "panel": { "columns": 6, "buttonSize": 80, "opacity": 0.97 } }
 ```
+
+`theme` 可选 `system`（跟随系统）/ `dark` / `light`，也可以在设置窗口里切换。
 
 支持修饰键 `Ctrl` `Alt` `Shift` `Win` + 字母 / 数字 / `F1`-`F12` / `;` `-` `=` `[` `]` `\` `,` `.` `/` `` ` `` 等键名。文件保存后在托盘点"重新加载配置"（或下次唤起面板时自动重载）。
 
@@ -117,7 +121,7 @@ dotnet publish F:\C-Code\MySelf\Decklet\src\Decklet.App -c Release -r win-x64 --
 ## 路线图
 
 - v0.1 ✅ 快捷键面板 + 场景 + 六种动作
-- v0.2（进行中）✅ 设置界面、内置终端动作、动作包导入导出；待做：开机自启、崩溃自恢复、看门狗
+- v0.2（进行中）✅ 设置界面、内置终端动作、动作包导入导出、开机自启；待做：崩溃自恢复、看门狗
 - v0.3 鼠标中键/长按唤起、光标跟随、按应用黑名单
 - v1.0 正式开源发布（双语 README、发布包）
 - 远期 剪贴板历史、文本缩写、"自然语言 → 动作"生成向导、资源管理器"在此处打开终端"

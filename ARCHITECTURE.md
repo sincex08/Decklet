@@ -51,11 +51,13 @@ WM_HOTKEY → PanelService.Toggle()
 - **D9 多显示器 DPI**：app.manifest 声明 PerMonitorV2；面板定位 = GetCursorPos → MonitorFromPoint → GetDpiForMonitor 换算 DIP → GetMonitorInfo 工作区钳制。首帧先透明，定位后再显示，避免闪跳。（2026-10-26 两次修正：① 透明手段盖不住重新 Show 时的滞留帧——隐藏期间 Opacity 变更不会被合成，Show() 会先把上次位置的旧帧呈出来闪一下，定位必须在 Show 之前完成；② 旧帧依然会合成在"新"位置闪一次——改为 Show 前先停到屏外坐标（-32000），滞留帧合成在屏外不可见，Render 回调内再 Background 级回调：定位到光标 + 恢复不透明度，此时前台缓冲已是新内容。）
 - **D10 内联 PowerShell 用 -EncodedCommand（UTF-16 Base64）**：彻底规避引号/换行转义问题。
 - **D11 配置热重载**：每次 Toggle 前重读（文件极小，成本可忽略），热键文本变化时自动重注册。不引入 FileSystemWatcher（少一个后台线程与竞态源）。
-- **D12 设置窗口 = 内存副本 + 保存时整体落盘**：三页签（通用/场景/动作）都在克隆数据上编辑，"保存"写回全部配置文件并触发 ReloadFromDisk（热键差异自动重注册），"取消"丢弃。不做部分保存，避免中间态。动作删除 = 删文件夹，保存时自动从场景摘除引用并告知。
+- **D12 设置窗口 = 内存副本 + 保存时整体落盘**：三页签（通用/场景/动作）都在克隆数据上编辑，"保存"写回全部配置文件并触发 ReloadFromDisk（热键差异自动重注册），"取消"丢弃。**"应用" = 与保存相同的落盘与重载，但不关闭窗口**，便于改一项应用一项（如换主题后立即看效果）；已应用的内容不再随"取消"回滚。动作删除 = 删文件夹，保存时自动从场景摘除引用并告知。
 - **D13 种子升级语义**：内置动作目录"缺则补、永不覆盖"；scenes.json 以 `seedVersion` 字段区分——缺失或低于当前版本时一次性把缺失内置动作合并进默认场景并打标，之后视为用户自有配置永不再动（避免覆盖用户删除）。新增内置动作时 SeedData.Version+1 并加入默认场景。
 - **D14 JSON 大小写策略**：写出 camelCase（PropertyNamingPolicy），读取 PropertyNameCaseInsensitive=true——手编文件（README 教 camelCase）与早期 PascalCase 文件都能读。教训：v0.1 曾只默认 PascalCase，README 示例会静默失效。
 - **D15 WPF/WinForms 类型冲突**：两者同启时以 GlobalUsings.cs 集中做全局别名（Application/Button/Color/Brush/Orientation 等）；文件内如需另一侧类型则全限定。NativeMethods 对外公开，经别名 `Decklet.Platform.Win32.NativeMethods` 使用。
 - **D16 动作包格式与导入策略**：包 = `<名称>.decklet.zip`，内含若干 `actions/<id>/` 文件夹（action.json + 附属文件）+ 可选 `pack.json`（包名/作者/版本，为将来动作包仓库铺路）。打包/解包是纯文件逻辑放 Core（可测）。导入先解压到数据目录**同卷**临时目录，逐动作校验（action.json 存在、可解析、id 与文件夹名一致）后 `Directory.Move` 原子合并；zip 条目名白名单校验拒绝 `..` 与非法字符（防 Zip Slip）。id 冲突默认跳过、可选整体覆盖——场景按 id 引用动作，静默改名会断引用。导入导出立即生效，不参与设置窗口"保存/取消"事务；未保存的新动作无磁盘文件不可导出。
+- **D17 开机自启 = HKCU Run 键**：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值 `Decklet` = 带引号的 exe 全路径。免管理员、无需计划任务。**注册表是唯一事实源，不写 settings.json**（避免两处状态漂移）；设置窗口通用页 CheckBox 在"保存"时读写注册表，窗口打开时从注册表回填。便携模式坑：exe 移动后注册表路径失效 → 每次启动 `FixPathIfEnabled` 检测"已启用但路径不符"并静默校正。Run 键值的解析/比对是纯字符串逻辑放 Core（`AutostartEntry`，可测），注册表读写放 Platform。
+- **D18 设置界面主题体系**：颜色全部抽成 App 级主题字典（`Themes/Dark.xaml`、`Themes/Light.xaml`），设置窗口样式一律 `{DynamicResource}` 引用，运行时换字典即全局换肤。三档：system（读 `HKCU\...\Themes\Personalize\AppsUseLightTheme`，失败按深色）/ dark / light，存 settings.json 的 `theme`，保存后经 `ApplyTheme` 即时生效。代码后置画笔（热键框合法/非法边框）用 `SetResourceReference` 跟随主题。**枚举命名避坑：.NET 10 WPF 新增 `System.Windows.ThemeMode`，本项目枚举叫 `UiTheme`**。启动时校验必需键齐全（DynamicResource 对缺失键不报错只回退默认色，会把问题藏住）。面板窗口是瞬时浮层，不做双主题、保持深色。系统主题探测在 Platform，值解析在 Core（可测）。
 
 ## 测试策略
 

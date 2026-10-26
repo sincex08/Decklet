@@ -5,6 +5,7 @@ using Decklet.App.Services;
 using Decklet.App.Tray;
 using Decklet.Core.Data;
 using Decklet.Core.Logging;
+using Decklet.Core.Models;
 using Decklet.Platform;
 
 namespace Decklet.App;
@@ -36,9 +37,11 @@ public partial class App : Application
         var root = DataPaths.ResolveRoot();
         Log.Init(Path.Combine(root, "logs"));
         Log.Info($"Decklet v{typeof(App).Assembly.GetName().Version} 启动，数据目录 {root}");
+        Autostart.FixPathIfEnabled(Environment.ProcessPath ?? "");
 
         _store = new ConfigStore(root);
         var config = _store.LoadAll();
+        ApplyTheme(config.Settings.Theme);
 
         _panel = new PanelService(_store);
         _panel.HotkeyChanged += ReRegisterHotkey;
@@ -79,8 +82,47 @@ public partial class App : Application
     private void OnSettingsSaved()
     {
         _panel.ReloadFromDisk();   // 热键变化会经 HotkeyChanged 事件自动重注册
-        Log.Info("设置界面保存：配置已重载");
+        ApplyTheme(_store.LoadAll().Settings.Theme);   // 主题保存后即时生效        Log.Info("设置界面保存：配置已重载");
     }
+
+    // ───────────────────────── 主题 ─────────────────────────
+
+    private ResourceDictionary? _themeDict;
+
+    /// <summary>装配主题字典到 App 资源；设置窗口全部颜色走 DynamicResource，换主题即全局生效。</summary>
+    private void ApplyTheme(string themeSetting)
+    {
+        var light = UiThemeParser.Parse(themeSetting) switch
+        {
+            UiTheme.Light => true,
+            UiTheme.Dark => false,
+            _ => SystemTheme.PrefersLight(),
+        };
+        var uri = new Uri($"pack://application:,,,/Decklet;component/Themes/{(light ? "Light" : "Dark")}.xaml");
+        var dict = new ResourceDictionary { Source = uri };
+        if (_themeDict is not null)
+            Resources.MergedDictionaries.Remove(_themeDict);
+        _themeDict = dict;
+        Resources.MergedDictionaries.Add(dict);
+        ValidateThemeKeys(dict);
+        Log.Info($"主题已应用：{(light ? "浅色" : "深色")}（{UiThemeParser.Parse(themeSetting)}）");
+    }
+
+    /// <summary>键名打错时 DynamicResource 不报错只回退默认色，启动时校验把问题暴露在日志里。</summary>
+    private static void ValidateThemeKeys(ResourceDictionary dict)
+    {
+        foreach (var key in RequiredThemeKeys)
+            if (!dict.Contains(key))
+                Log.Warn($"主题资源缺失: {key}");
+    }
+
+    private static readonly string[] RequiredThemeKeys =
+    [
+        "BgWindow", "BgInput", "BgPopup", "BgHover", "BgSelected",
+        "BgButton", "BgButtonHover", "BgButtonPressed", "BgPrimary",
+        "Border", "BorderAccent", "BorderValid", "BorderInvalid",
+        "Text", "TextStrong", "TextLabel", "TextMuted", "TextHint", "TextTabHover"
+    ];
 
     private void TrayReload()
     {

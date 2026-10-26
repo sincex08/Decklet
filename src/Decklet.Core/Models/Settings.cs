@@ -7,6 +7,9 @@ public sealed class Settings
     /// <summary>全局唤起快捷键，如 "Ctrl+;"。修饰键 Ctrl/Alt/Shift/Win + 键名。</summary>
     public string Hotkey { get; set; } = "Ctrl+;";
 
+    /// <summary>设置界面主题：system（跟随系统）/ dark / light。</summary>
+    public string Theme { get; set; } = "system";
+
     public PanelSettings Panel { get; set; } = new();
 }
 

@@ -2,7 +2,6 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 using Decklet.Core.Data;
 using Decklet.Core.Logging;
 using Decklet.Core.Models;
@@ -46,8 +45,7 @@ public partial class SettingsWindow : Window
         "内联脚本与脚本文件二选一"
     ];
 
-    private static readonly Brush ValidBrush = new SolidColorBrush(Color.FromRgb(0x3A, 0x3F, 0x4C));
-    private static readonly Brush InvalidBrush = new SolidColorBrush(Color.FromRgb(0xC4, 0x5A, 0x5A));
+    private static readonly string[] ThemeDisplayNames = ["跟随系统", "深色", "浅色"];
 
     private readonly ConfigStore _store;
     private readonly Action _onSaved;
@@ -68,6 +66,7 @@ public partial class SettingsWindow : Window
         InitializeComponent();
 
         TypeBox.ItemsSource = TypeDisplayNames;
+        ThemeBox.ItemsSource = ThemeDisplayNames;
         DataRootText.Text = _store.Root;
         LoadFromStore();
     }
@@ -96,10 +95,12 @@ public partial class SettingsWindow : Window
             .ToList();
 
         HotkeyBox.Text = config.Settings.Hotkey;
-        HotkeyBox.BorderBrush = ValidBrush;
+        HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderValid");
+        ThemeBox.SelectedIndex = (int)UiThemeParser.Parse(config.Settings.Theme);
         ColumnsSlider.Value = config.Settings.Panel.Columns;
         ButtonSizeSlider.Value = config.Settings.Panel.ButtonSize;
         OpacitySlider.Value = config.Settings.Panel.Opacity;
+        AutostartBox.IsChecked = Decklet.Platform.Autostart.IsEnabled(CurrentExePath);
 
         RefreshSceneList(0);
         RefreshActionList(0);
@@ -479,11 +480,11 @@ public partial class SettingsWindow : Window
     // ───────────────────────── 通用页 ─────────────────────────
 
     private void OnHotkeyFocus(object sender, KeyboardFocusChangedEventArgs e) =>
-        HotkeyBox.BorderBrush = InvalidBrush;   // 捕获中高亮提示"正在录制"
+        HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderInvalid");   // 捕获中高亮提示"正在录制"
 
     private void OnHotkeyBlur(object sender, KeyboardFocusChangedEventArgs e) =>
-        HotkeyBox.BorderBrush =
-            HotkeyParser.TryParse(HotkeyBox.Text, out _) ? ValidBrush : InvalidBrush;
+        HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty,
+            HotkeyParser.TryParse(HotkeyBox.Text, out _) ? "BorderValid" : "BorderInvalid");
 
     private void OnHotkeyKeyDown(object sender, KeyEventArgs e)
     {
@@ -505,8 +506,7 @@ public partial class SettingsWindow : Window
         parts.Add(name);
 
         HotkeyBox.Text = string.Join("+", parts);
-        HotkeyBox.BorderBrush =
-            HotkeyParser.TryParse(HotkeyBox.Text, out _) ? ValidBrush : InvalidBrush;
+        HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderValid");
     }
 
     // XAML 初始化即会触发 ValueChanged，此时标签尚未创建，必须空值保护
@@ -546,7 +546,21 @@ public partial class SettingsWindow : Window
 
     private void OnCancel(object sender, RoutedEventArgs e) => Close();
 
+    private static string CurrentExePath => Environment.ProcessPath ?? "";
+
     private void OnSave(object sender, RoutedEventArgs e)
+    {
+        if (SaveAll()) Close();
+    }
+
+    /// <summary>应用 = 整体落盘但不关闭窗口，可继续编辑；之后再点"取消"不会回滚已应用的内容。</summary>
+    private void OnApply(object sender, RoutedEventArgs e)
+    {
+        if (SaveAll()) SaveStatusText.Text = "已应用，可继续编辑；取消不再回滚已应用的内容。";
+    }
+
+    /// <summary>整体落盘 + 重载（保存/应用共用）。校验或写入失败返回 false，并已在状态行给出原因。</summary>
+    private bool SaveAll()
     {
         FlushSceneEditor();
         FlushActionEditor();
@@ -555,27 +569,27 @@ public partial class SettingsWindow : Window
         if (!HotkeyParser.TryParse(HotkeyBox.Text, out _))
         {
             SaveStatusText.Text = "快捷键格式无效，请重新捕获。";
-            HotkeyBox.BorderBrush = InvalidBrush;
-            return;
+            HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderInvalid");
+            return false;
         }
         var sceneIds = _scenes.Select(s => s.Id).ToList();
         if (sceneIds.Any(id => id.Length == 0))
         {
-            SaveStatusText.Text = "存在未填写 ID 的场景。"; return;
+            SaveStatusText.Text = "存在未填写 ID 的场景。"; return false;
         }
         if (sceneIds.GroupBy(i => i, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1))
         {
-            SaveStatusText.Text = "场景 ID 重复。"; return;
+            SaveStatusText.Text = "场景 ID 重复。"; return false;
         }
         var actionIds = _actions.Select(a => a.Id).ToList();
         if (actionIds.Any(id => id.Length == 0 || id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
         {
-            SaveStatusText.Text = "动作 ID 为空或包含文件名非法字符。"; return;
+            SaveStatusText.Text = "动作 ID 为空或包含文件名非法字符。"; return false;
         }
         var dup = actionIds.GroupBy(i => i, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
         if (dup is not null)
         {
-            SaveStatusText.Text = $"动作 ID 重复：{dup.Key}"; return;
+            SaveStatusText.Text = $"动作 ID 重复：{dup.Key}"; return false;
         }
 
         // 已删除动作的引用从场景中摘除
@@ -590,6 +604,7 @@ public partial class SettingsWindow : Window
             var settings = new Settings
             {
                 Hotkey = HotkeyBox.Text.Trim(),
+                Theme = UiThemeParser.ToText((UiTheme)Math.Clamp(ThemeBox.SelectedIndex, 0, 2)),
                 Panel = new PanelSettings
                 {
                     Columns = Math.Clamp((int)Math.Round(ColumnsSlider.Value), 3, 10),
@@ -616,12 +631,13 @@ public partial class SettingsWindow : Window
                 var dir = Path.Combine(_store.ActionsDir, dead);
                 if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
             }
+            Decklet.Platform.Autostart.SetEnabled(AutostartBox.IsChecked == true, CurrentExePath);
         }
         catch (Exception ex)
         {
             Log.Error("设置保存失败", ex);
             MessageBox.Show(this, $"保存失败：{ex.Message}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
-            return;
+            return false;
         }
 
         _deletedActions.Clear();
@@ -629,7 +645,7 @@ public partial class SettingsWindow : Window
         _actionIsNew.Clear();
         Log.Info($"设置界面保存完成（移除引用 {removedRefs.Count} 处）");
         _onSaved();
-        Close();
+        return true;
     }
 
     private static string UniqueId(string prefix, IEnumerable<string> existing)
