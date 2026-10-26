@@ -48,7 +48,7 @@ WM_HOTKEY → PanelService.Toggle()
 - **D6 UWP 识别**：前台进程为 ApplicationFrameHost 时，EnumChildWindows 找 `Windows.UI.Core.CoreWindow` 子窗口取真实应用进程名。
 - **D7 焦点还原**：面板激活会抢走前台；sendKeys 执行前 SetForegroundWindow(原窗口)，失败时 AttachThreadInput 兜底，再等 100ms 注入。
 - **D8 常驻稳定性**：UI 线程异常 Handler 吞掉并落日志不退出；后台动作全部 try/catch；日志 7 天自动清理。v0.2 加看门狗自重启。
-- **D9 多显示器 DPI**：app.manifest 声明 PerMonitorV2；面板定位 = GetCursorPos → MonitorFromPoint → GetDpiForMonitor 换算 DIP → GetMonitorInfo 工作区钳制。首帧先透明，定位后再显示，避免闪跳。
+- **D9 多显示器 DPI**：app.manifest 声明 PerMonitorV2；面板定位 = GetCursorPos → MonitorFromPoint → GetDpiForMonitor 换算 DIP → GetMonitorInfo 工作区钳制。首帧先透明，定位后再显示，避免闪跳。（2026-10-26 两次修正：① 透明手段盖不住重新 Show 时的滞留帧——隐藏期间 Opacity 变更不会被合成，Show() 会先把上次位置的旧帧呈出来闪一下，定位必须在 Show 之前完成；② 旧帧依然会合成在"新"位置闪一次——改为 Show 前先停到屏外坐标（-32000），滞留帧合成在屏外不可见，Render 回调内再 Background 级回调：定位到光标 + 恢复不透明度，此时前台缓冲已是新内容。）
 - **D10 内联 PowerShell 用 -EncodedCommand（UTF-16 Base64）**：彻底规避引号/换行转义问题。
 - **D11 配置热重载**：每次 Toggle 前重读（文件极小，成本可忽略），热键文本变化时自动重注册。不引入 FileSystemWatcher（少一个后台线程与竞态源）。
 - **D12 设置窗口 = 内存副本 + 保存时整体落盘**：三页签（通用/场景/动作）都在克隆数据上编辑，"保存"写回全部配置文件并触发 ReloadFromDisk（热键差异自动重注册），"取消"丢弃。不做部分保存，避免中间态。动作删除 = 删文件夹，保存时自动从场景摘除引用并告知。

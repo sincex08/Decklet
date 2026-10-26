@@ -85,16 +85,24 @@ public partial class PanelWindow : Window
         }
         EmptyHint.Visibility = _slots.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        // 先透明显示，布局完成后定位到光标处再现身，避免闪跳（ADR D9）
+        // Show() 后的首帧合成的是滞留旧画面（上次场景，全透明度），且发生在新位置；
+        // 先停到屏外显示（滞留帧合成在屏外不可见），等新内容渲染完再移回光标处
         Opacity = 0;
+        Left = -32000;
+        Top = -32000;
         Show();
         Activate();
         Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
         {
-            PositionAtCursor();
-            Opacity = config.Settings.Panel.Opacity;
-            if (SlotsGrid.Children.Count > 0)
-                ((UIElement)SlotsGrid.Children[0]).Focus();
+            UpdateLayout();
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                if (!IsVisible) return;
+                PositionAtCursor();
+                Opacity = config.Settings.Panel.Opacity;
+                if (SlotsGrid.Children.Count > 0)
+                    ((UIElement)SlotsGrid.Children[0]).Focus();
+            });
         });
     }
 
@@ -103,10 +111,10 @@ public partial class PanelWindow : Window
         if (!ScreenInfo.GetCursorWorkArea(out var cursor, out var work))
             return;
 
-        var x = cursor.X + 14;
-        var y = cursor.Y + 14;
         var w = ActualWidth;
         var h = ActualHeight;
+        var x = cursor.X + 14;
+        var y = cursor.Y + 14;
 
         if (x + w > work.Left + work.Width) x = work.Left + work.Width - w;
         if (y + h > work.Top + work.Height) y = work.Top + work.Height - h;
