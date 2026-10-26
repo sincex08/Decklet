@@ -307,8 +307,12 @@
                         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
                             <Button Content="新建" Click="OnNewAction" />
                             <Button Content="删除" Margin="8,0,0,0" Click="OnDeleteAction" />
+                            <Button Content="导入包…" Margin="8,0,0,0" Click="OnImportPack"
+                                    ToolTip="从 .decklet.zip 导入动作，立即写入数据目录" />
+                            <Button Content="导出所选…" Margin="8,0,0,0" Click="OnExportPack"
+                                    ToolTip="把列表中选中的动作（可多选）打包为 .decklet.zip" />
                         </StackPanel>
-                        <ListBox x:Name="ActionList" SelectionChanged="OnActionSelected" />
+                        <ListBox x:Name="ActionList" SelectionMode="Extended" SelectionChanged="OnActionSelected" />
                     </DockPanel>
 
                     <ScrollViewer Grid.Column="1" Margin="18,0,0,0" VerticalScrollBarVisibility="Auto">

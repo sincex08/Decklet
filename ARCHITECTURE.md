@@ -55,6 +55,7 @@ WM_HOTKEY → PanelService.Toggle()
 - **D13 种子升级语义**：内置动作目录"缺则补、永不覆盖"；scenes.json 以 `seedVersion` 字段区分——缺失或低于当前版本时一次性把缺失内置动作合并进默认场景并打标，之后视为用户自有配置永不再动（避免覆盖用户删除）。新增内置动作时 SeedData.Version+1 并加入默认场景。
 - **D14 JSON 大小写策略**：写出 camelCase（PropertyNamingPolicy），读取 PropertyNameCaseInsensitive=true——手编文件（README 教 camelCase）与早期 PascalCase 文件都能读。教训：v0.1 曾只默认 PascalCase，README 示例会静默失效。
 - **D15 WPF/WinForms 类型冲突**：两者同启时以 GlobalUsings.cs 集中做全局别名（Application/Button/Color/Brush/Orientation 等）；文件内如需另一侧类型则全限定。NativeMethods 对外公开，经别名 `Decklet.Platform.Win32.NativeMethods` 使用。
+- **D16 动作包格式与导入策略**：包 = `<名称>.decklet.zip`，内含若干 `actions/<id>/` 文件夹（action.json + 附属文件）+ 可选 `pack.json`（包名/作者/版本，为将来动作包仓库铺路）。打包/解包是纯文件逻辑放 Core（可测）。导入先解压到数据目录**同卷**临时目录，逐动作校验（action.json 存在、可解析、id 与文件夹名一致）后 `Directory.Move` 原子合并；zip 条目名白名单校验拒绝 `..` 与非法字符（防 Zip Slip）。id 冲突默认跳过、可选整体覆盖——场景按 id 引用动作，静默改名会断引用。导入导出立即生效，不参与设置窗口"保存/取消"事务；未保存的新动作无磁盘文件不可导出。
 
 ## 测试策略
 

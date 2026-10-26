@@ -42,10 +42,11 @@
 4. 种子升级机制：内置动作目录缺则补、永不覆盖；scenes.json 无 seedVersion 时一次性把缺失内置动作合并进默认场景，之后视为用户自有配置。
 5. 面板配色对比度修正（标签/序号/提示文字全面提亮）。
 6. JSON 兼容性修复：写出 camelCase（与 README 一致），读取大小写不敏感（兼容旧 PascalCase 文件）。
+7. 动作包导入导出：设置窗口动作页"导入包… / 导出所选…"，格式为 `.decklet.zip`（若干 `actions/<id>/` 文件夹 + 可选 `pack.json`）；id 冲突默认跳过、可选覆盖；导入立即生效，不参与保存/取消事务。
 
 ### 验收
 
-见 TEST-CHECKLIST.md 的 G / H 节。
+见 TEST-CHECKLIST.md 的 G / H / J 节。
 
 ### 动作类型参数附录
 

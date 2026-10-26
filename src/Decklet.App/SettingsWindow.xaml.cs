@@ -359,6 +359,123 @@ public partial class SettingsWindow : Window
         RefreshActionList(0);
     }
 
+    private void OnExportPack(object sender, RoutedEventArgs e)
+    {
+        FlushActionEditor();
+        var selected = ActionList.SelectedItems.Cast<string>()
+            .Select(d => _actions.FirstOrDefault(a => ActionDisplay(a) == d))
+            .Where(a => a is not null).Cast<ActionDefinition>()
+            .ToList();
+        if (selected.Count == 0)
+        {
+            SaveStatusText.Text = "请先在左侧列表选中要导出的动作（可多选）。";
+            return;
+        }
+
+        var dlg = new SaveFileDialog
+        {
+            Filter = ActionPack.FileFilter,
+            FileName = "我的动作包" + ActionPack.Extension,
+            OverwritePrompt = true
+        };
+        if (dlg.ShowDialog(this) != true) return;
+
+        try
+        {
+            var fileName = Path.GetFileName(dlg.FileName);
+            var manifest = new ActionPackManifest
+            {
+                Name = fileName.EndsWith(ActionPack.Extension, StringComparison.OrdinalIgnoreCase)
+                    ? fileName[..^ActionPack.Extension.Length]
+                    : Path.GetFileNameWithoutExtension(fileName),
+                Version = "1.0"
+            };
+            var exported = ActionPack.Export(_store, selected.Select(a => a.Id), dlg.FileName, manifest);
+
+            var msg = $"已导出 {exported.Count} 个动作：\n{string.Join("、", exported)}\n\n{dlg.FileName}";
+            if (exported.Count < selected.Count)
+                msg += "\n\n注意：尚未保存的新动作没有磁盘文件，未被导出（请先保存再导出）。";
+            MessageBox.Show(this, msg, "Decklet", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("动作包导出失败", ex);
+            MessageBox.Show(this, $"导出失败：{ex.Message}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void OnImportPack(object sender, RoutedEventArgs e)
+    {
+        FlushActionEditor();
+        var dlg = new OpenFileDialog { Filter = ActionPack.FileFilter, CheckFileExists = true };
+        if (dlg.ShowDialog(this) != true) return;
+
+        PackPreview preview;
+        try
+        {
+            preview = ActionPack.Preview(_store, dlg.FileName);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("动作包预览失败", ex);
+            MessageBox.Show(this, $"导入失败：{ex.Message}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        if (!preview.Ok)
+        {
+            MessageBox.Show(this, $"导入失败：{preview.Error}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        var strategy = PackConflictStrategy.Skip;
+        if (preview.Conflicts.Count > 0)
+        {
+            var msg = $"包「{preview.Manifest?.Name ?? Path.GetFileName(dlg.FileName)}」含 {preview.ActionIds.Count} 个动作，" +
+                      $"其中 {preview.Conflicts.Count} 个与现有动作 ID 冲突：\n{string.Join("、", preview.Conflicts)}\n\n" +
+                      "是 = 用包内版本覆盖现有动作\n否 = 跳过冲突动作，只导入其余\n取消 = 中止导入";
+            var choice = MessageBox.Show(this, msg, "Decklet", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (choice == MessageBoxResult.Cancel) return;
+            strategy = choice == MessageBoxResult.Yes ? PackConflictStrategy.Overwrite : PackConflictStrategy.Skip;
+        }
+
+        PackImportResult result;
+        try
+        {
+            result = ActionPack.Import(_store, dlg.FileName, strategy);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("动作包导入失败", ex);
+            MessageBox.Show(this, $"导入失败：{ex.Message}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        if (!result.Ok)
+        {
+            MessageBox.Show(this, $"导入失败：{result.Error}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        // 导入立即写入数据目录；把新动作并入内存列表（保留未保存的编辑）
+        foreach (var id in result.Imported.Concat(result.Overwritten))
+        {
+            var def = ConfigStore.Load<ActionDefinition>(Path.Combine(_store.GetActionDir(id), "action.json"));
+            if (def is null) continue;
+            _actions.RemoveAll(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+            _actions.Add(def);
+        }
+        _actions = _actions.OrderBy(a => a.Id, StringComparer.OrdinalIgnoreCase).ToList();
+        RefreshAddCombo();
+        RefreshActionList(0);
+
+        var parts = new List<string>();
+        if (result.Imported.Count > 0) parts.Add($"新导入 {result.Imported.Count} 个：{string.Join("、", result.Imported)}");
+        if (result.Overwritten.Count > 0) parts.Add($"覆盖 {result.Overwritten.Count} 个：{string.Join("、", result.Overwritten)}");
+        if (result.Skipped.Count > 0) parts.Add($"跳过冲突 {result.Skipped.Count} 个：{string.Join("、", result.Skipped)}");
+        if (result.Rejected.Count > 0) parts.Add($"被拒 {result.Rejected.Count} 项：\n{string.Join("\n", result.Rejected)}");
+        MessageBox.Show(this, string.Join("\n", parts) + "\n\n导入立即生效（不随保存/取消回滚），加入场景后即可使用。",
+            "Decklet", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
     // ───────────────────────── 通用页 ─────────────────────────
 
     private void OnHotkeyFocus(object sender, KeyboardFocusChangedEventArgs e) =>
