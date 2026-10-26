@@ -1,0 +1,74 @@
+# Decklet 架构与决策记录（ARCHITECTURE）
+
+每次会话动手前先读本文件；重大决策以 ADR 形式追加，不删旧条目。
+
+## 分层
+
+```
+┌─────────────────────────────────────────────┐
+│ Decklet.App (WPF + WinForms托盘, net10.0-win)│  UI：面板窗口、托盘、热键消息、装配
+├─────────────────────────────────────────────┤
+│ Decklet.Platform (net10.0-windows)           │  Win32：前台窗口/UWP、SendInput、
+│                                              │  RegisterHotKey、DPI/定位、动作执行器
+├─────────────────────────────────────────────┤
+│ Decklet.Core (net10.0, 纯逻辑可测)           │  配置模型、场景匹配、按键/热键解析、
+│                                              │  JSON 存储、种子数据、日志
+└─────────────────────────────────────────────┘
+依赖方向：App → Platform → Core（禁止反向）
+```
+
+- Core 不引用任何 Windows API，保证 xunit 可测。
+- App 同时启用 UseWPF + UseWindowsForms（仅用 WinForms 的 NotifyIcon 做托盘），**零外部 NuGet 依赖**。
+
+## 数据流（唤起 → 执行）
+
+```
+WM_HOTKEY → PanelService.Toggle()
+  → 重读配置(LoadAll)
+  → Foreground.Get()（记录原窗口 hwnd；UWP 枚举子窗口取真实进程）
+  → SceneMatcher.Match(进程名) → Scene
+  → PanelWindow.ShowScene(卡组) → 定位到光标所在显示器工作区 → 显示
+点击槽位 → PanelService.ExecuteAction
+  → Hide 面板 → Task.Run(ActionExecutor.Execute)
+  → sendKeys 类型：Focus.Restore(原hwnd) + 100ms → SendInput
+  → 其他类型：直接 Process.Start / SendInput(text)
+```
+
+## 数据布局
+
+见 README「数据与配置」。写入均为 临时文件 + 原子替换。首次运行种子数据写入全部三类文件。
+
+## ADR
+
+- **D1 技术栈**：C#/.NET 10 LTS + WPF。理由：Win32 互操作资料与训练数据最充分；PowerToys/Flow Launcher 同栈可借鉴。发布用单文件自包含。
+- **D2 托盘用 WinForms NotifyIcon**：免去 Hardcodet 包依赖，代价是 App 引用 WinForms（框架内置，无额外体积）。图标运行时 GDI+ 生成，不打包 .ico。
+- **D3 动作 = 单动作一文件夹，而非"包级 manifest"**（对原计划的修正）：槽位布局属于场景（scenes.json），动作才能跨场景复用；"动作包" = 一组动作文件夹的 zip（v0.2 实现导入导出）。
+- **D4 v0.1 前不用 git**：按用户要求，回退靠 `_snapshots/` 目录快照。v0.1 验收后再 git init。
+- **D5 唤起方式 v0.1 用 RegisterHotKey**（消息驱动，稳定、无全局钩子开销）；鼠标中键拦截（WH_MOUSE_LL 低级钩子）留给 v0.3，那是本项目打磨重心，不与首版纠缠。
+- **D6 UWP 识别**：前台进程为 ApplicationFrameHost 时，EnumChildWindows 找 `Windows.UI.Core.CoreWindow` 子窗口取真实应用进程名。
+- **D7 焦点还原**：面板激活会抢走前台；sendKeys 执行前 SetForegroundWindow(原窗口)，失败时 AttachThreadInput 兜底，再等 100ms 注入。
+- **D8 常驻稳定性**：UI 线程异常 Handler 吞掉并落日志不退出；后台动作全部 try/catch；日志 7 天自动清理。v0.2 加看门狗自重启。
+- **D9 多显示器 DPI**：app.manifest 声明 PerMonitorV2；面板定位 = GetCursorPos → MonitorFromPoint → GetDpiForMonitor 换算 DIP → GetMonitorInfo 工作区钳制。首帧先透明，定位后再显示，避免闪跳。
+- **D10 内联 PowerShell 用 -EncodedCommand（UTF-16 Base64）**：彻底规避引号/换行转义问题。
+- **D11 配置热重载**：每次 Toggle 前重读（文件极小，成本可忽略），热键文本变化时自动重注册。不引入 FileSystemWatcher（少一个后台线程与竞态源）。
+- **D12 设置窗口 = 内存副本 + 保存时整体落盘**：三页签（通用/场景/动作）都在克隆数据上编辑，"保存"写回全部配置文件并触发 ReloadFromDisk（热键差异自动重注册），"取消"丢弃。不做部分保存，避免中间态。动作删除 = 删文件夹，保存时自动从场景摘除引用并告知。
+- **D13 种子升级语义**：内置动作目录"缺则补、永不覆盖"；scenes.json 以 `seedVersion` 字段区分——缺失或低于当前版本时一次性把缺失内置动作合并进默认场景并打标，之后视为用户自有配置永不再动（避免覆盖用户删除）。新增内置动作时 SeedData.Version+1 并加入默认场景。
+- **D14 JSON 大小写策略**：写出 camelCase（PropertyNamingPolicy），读取 PropertyNameCaseInsensitive=true——手编文件（README 教 camelCase）与早期 PascalCase 文件都能读。教训：v0.1 曾只默认 PascalCase，README 示例会静默失效。
+- **D15 WPF/WinForms 类型冲突**：两者同启时以 GlobalUsings.cs 集中做全局别名（Application/Button/Color/Brush/Orientation 等）；文件内如需另一侧类型则全限定。NativeMethods 对外公开，经别名 `Decklet.Platform.Win32.NativeMethods` 使用。
+
+## 测试策略
+
+- 单元测试覆盖 Core：热键/按键解析、场景匹配（进程名归一化、默认回落）、配置种子与读写。
+- GUI/钩子/焦点行为无法自动化 → `TEST-CHECKLIST.md` 人工验收（每阶段交付时更新）。
+
+## 目录
+
+```
+Decklet\
+├── Decklet.slnx             # .NET 10 默认解决方案格式
+├── src\Decklet.Core\        # 纯逻辑
+├── src\Decklet.Platform\    # Win32 互操作
+├── src\Decklet.App\         # WPF 主程序（AssemblyName=Decklet）
+├── tests\Decklet.Core.Tests\
+└── _snapshots\              # 阶段快照（v0.1 前的回退手段）
+```

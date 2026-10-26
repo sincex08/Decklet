@@ -1,0 +1,17 @@
+# 构建产物
+bin/
+obj/
+publish/
+.vs/
+
+# 本地数据与快照
+data/
+_snapshots/
+
+# 开发者本地文档（不入库）
+DEV-NOTES.md
+
+# IDE
+*.user
+*.suo
+.idea/
