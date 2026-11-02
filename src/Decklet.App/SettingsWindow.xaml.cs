@@ -6,6 +6,7 @@ using Decklet.Core.Data;
 using Decklet.Core.Logging;
 using Decklet.Core.Models;
 using Decklet.Core.Parsing;
+using Decklet.Core.Parsing;
 
 namespace Decklet.App;
 
@@ -22,28 +23,37 @@ public partial class SettingsWindow : Window
         "launchApp — 启动程序",
         "runCommand — 执行命令",
         "sendKeys — 发送按键",
-        "powerShell — 运行 PowerShell"
+        "powerShell — 运行 PowerShell",
+        "openTerminal — 在目录开终端并运行指令"
     ];
 
-    private static readonly (string Label, string Key)[][] ParamFieldsPerType =
+    /// <summary>字段种类：Text=文本；Bool=三态下拉（未选=不写入该键，用默认行为）；EditableCombo=可编辑下拉（预置常用值，可手输）。</summary>
+    private enum FieldKind { Text, Bool, EditableCombo }
+
+    private sealed record ParamField(string Label, string Key, FieldKind Kind = FieldKind.Text, string[]? Choices = null);
+
+    private static readonly ParamField[][] ParamFieldsPerType =
     [
-        [("网址", "url")],
-        [("路径", "path")],
-        [("程序路径", "path"), ("启动参数", "args"), ("工作目录", "workingDir"), ("管理员运行 (true)", "elevated")],
-        [("命令", "path"), ("参数", "args"), ("显示窗口 (true)", "visible"), ("等待完成 (true)", "waitForExit")],
-        [("按键组合", "keys"), ("输入文本", "text")],
-        [("内联脚本", "script"), ("脚本文件", "scriptFile"), ("显示窗口 (true)", "visible"), ("引擎 (默认 powershell.exe)", "executable")]
+        [new("网址", "url")],
+        [new("路径", "path")],
+        [new("程序路径", "path"), new("启动参数", "args"), new("工作目录", "workingDir"), new("管理员运行", "elevated", FieldKind.Bool)],
+        [new("命令", "path"), new("参数", "args"), new("显示窗口", "visible", FieldKind.Bool), new("等待完成", "waitForExit", FieldKind.Bool)],
+        [new("按键组合", "keys"), new("输入文本", "text")],
+        [new("内联脚本", "script"), new("脚本文件", "scriptFile"), new("显示窗口", "visible", FieldKind.Bool),
+         new("引擎", "executable", FieldKind.EditableCombo, ["powershell.exe", "pwsh.exe"])],
     ];
 
     private static readonly string?[] ParamHintsPerType =
     [
         "不带协议时自动补 https://",
         "支持 %环境变量%；相对路径相对动作文件夹",
-        "管理员运行填 true 会弹 UAC",
-        "默认隐藏窗口执行",
+        "管理员运行=启动时弹 UAC；未选 = 普通权限启动",
+        "显示窗口默认否（隐藏执行）；等待完成默认否（发完即走）",
         "按键组合与输入文本二选一，如 Ctrl+Shift+T",
-        "内联脚本与脚本文件二选一"
+        "内联脚本与脚本文件二选一；显示窗口默认否"
     ];
+
+    private static readonly string[] BoolChoices = ["默认", "true", "false"];
 
     private static readonly string[] ThemeDisplayNames = ["跟随系统", "深色", "浅色"];
 
@@ -56,7 +66,7 @@ public partial class SettingsWindow : Window
 
     private Scene? _currentScene;
     private ActionDefinition? _currentAction;
-    private readonly List<(string Key, TextBox Box)> _paramRows = new();
+    private readonly List<(string Key, Control Control)> _paramRows = new();
     private bool _syncing;
 
     public SettingsWindow(ConfigStore store, Action onSaved)
@@ -159,9 +169,21 @@ public partial class SettingsWindow : Window
         if (_currentScene is not null)
             isNew = _sceneIsNew.Contains(_currentScene.Id);
         SceneIdBox.IsReadOnly = !isNew;
-        DeckList.ItemsSource = _currentScene?.Actions.ToList() ?? new List<string>();
+        DeckList.ItemsSource = _currentScene?.Actions.Select(ToDeckRow).ToList() ?? new List<DeckRow>();
         _syncing = false;
     }
+
+    /// <summary>卡组列表展示行：英文 id + 中文名，便于辨认。</summary>
+    private sealed class DeckRow(string id, string display)
+    {
+        public string Id { get; } = id;
+        public override string ToString() => display;
+    }
+
+    private DeckRow ToDeckRow(string id) =>
+        new(id, _actions.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase)) is { } a
+            ? $"{id}（{a.Name}）"
+            : $"{id}（动作不存在）");
 
     private readonly HashSet<string> _sceneIsNew = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _actionIsNew = new(StringComparer.OrdinalIgnoreCase);
@@ -182,8 +204,8 @@ public partial class SettingsWindow : Window
             .ToList();
 
         // 卡组以 DeckList 当前顺序为准（上移/下移直接改 s.Actions，这里再对齐一次展示）
-        if (DeckList.ItemsSource is IEnumerable<string> deck)
-            s.Actions = deck.ToList();
+        if (DeckList.ItemsSource is IEnumerable<DeckRow> deck)
+            s.Actions = deck.Select(r => r.Id).ToList();
     }
 
     private void OnNewScene(object sender, RoutedEventArgs e)
@@ -221,7 +243,7 @@ public partial class SettingsWindow : Window
             return;
         }
         _currentScene.Actions.Add(id);
-        DeckList.ItemsSource = _currentScene.Actions.ToList();
+        DeckList.ItemsSource = _currentScene.Actions.Select(ToDeckRow).ToList();
         DeckList.SelectedIndex = _currentScene.Actions.Count - 1;
     }
 
@@ -235,7 +257,7 @@ public partial class SettingsWindow : Window
         var j = i + delta;
         if (i < 0 || j < 0 || j >= _currentScene.Actions.Count) return;
         (_currentScene.Actions[i], _currentScene.Actions[j]) = (_currentScene.Actions[j], _currentScene.Actions[i]);
-        DeckList.ItemsSource = _currentScene.Actions.ToList();
+        DeckList.ItemsSource = _currentScene.Actions.Select(ToDeckRow).ToList();
         DeckList.SelectedIndex = j;
     }
 
@@ -245,7 +267,7 @@ public partial class SettingsWindow : Window
         var i = DeckList.SelectedIndex;
         if (i < 0) return;
         _currentScene.Actions.RemoveAt(i);
-        DeckList.ItemsSource = _currentScene.Actions.ToList();
+        DeckList.ItemsSource = _currentScene.Actions.Select(ToDeckRow).ToList();
         DeckList.SelectedIndex = Math.Min(i, _currentScene.Actions.Count - 1);
     }
 
@@ -288,7 +310,7 @@ public partial class SettingsWindow : Window
         a.Name = ActionNameBox.Text.Trim();
         a.Icon = ActionIconBox.Text.Trim();
         a.Description = string.IsNullOrWhiteSpace(ActionDescBox.Text) ? null : ActionDescBox.Text.Trim();
-        if (TypeBox.SelectedIndex is >= 0 and < 6)
+        if (TypeBox.SelectedIndex is >= 0 and < 7)
             a.Type = (ActionType)TypeBox.SelectedIndex;
 
         CollectParamValues(a);
@@ -304,32 +326,252 @@ public partial class SettingsWindow : Window
     private void RebuildParamFields()
     {
         var type = _currentAction?.Type ?? ActionType.OpenUrl;
-        var fields = ParamFieldsPerType[(int)Math.Min((int)type, ParamFieldsPerType.Length - 1)];
 
         _syncing = true;
         ParamPanel.Children.Clear();
         _paramRows.Clear();
-        foreach (var (label, key) in fields)
+        _ruleRows.Clear();   // 规则行随面板重建，残留旧行会在切动作时无限累积
+
+        if (type == ActionType.OpenTerminal)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
-            row.Children.Add(new TextBlock { Text = label, Style = (Style)Resources["FieldLabel"] });
-            var box = new TextBox { Width = 320 };
-            if (_currentAction is not null && _currentAction.Params.TryGetValue(key, out var v))
-                box.Text = v;
-            row.Children.Add(box);
-            ParamPanel.Children.Add(row);
-            _paramRows.Add((key, box));
+            BuildOpenTerminalPanel();
+            ParamHint.Text = "目录来源=资源管理器当前活动标签；规则按顺序检测文件，同一文件可配多行；" +
+                             "多条命中弹面板选择、无命中面板内提示；规则里未选的选项沿用下方动作级默认";
         }
-        ParamHint.Text = ParamHintsPerType[(int)Math.Min((int)type, ParamHintsPerType.Length - 1)];
+        else
+        {
+            var fields = ParamFieldsPerType[(int)Math.Min((int)type, ParamFieldsPerType.Length - 1)];
+            foreach (var field in fields)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+                row.Children.Add(MakeLabel(field.Label));
+                Control control = field.Kind switch
+                {
+                    FieldKind.Bool => MakeBoolCombo(field.Key),
+                    FieldKind.EditableCombo => MakeEditableCombo(field.Choices ?? []),
+                    _ => new TextBox { Width = 320 },
+                };
+                if (_currentAction is not null && _currentAction.Params.TryGetValue(field.Key, out var v))
+                {
+                    if (control is TextBox box) box.Text = v;
+                    else if (control is ComboBox editable && field.Kind == FieldKind.EditableCombo)
+                        editable.Text = v;
+                }
+                row.Children.Add(control);
+                ParamPanel.Children.Add(row);
+                _paramRows.Add((field.Key, control));
+            }
+            ParamHint.Text = ParamHintsPerType[(int)Math.Min((int)type, ParamHintsPerType.Length - 1)];
+        }
         _syncing = false;
     }
 
+    /// <summary>标签自适应宽度（最长 220），超长省略号+悬浮完整文字，解决长标签被输入框盖住。</summary>
+    private TextBlock MakeLabel(string text)
+    {
+        var label = new TextBlock
+        {
+            Text = text, VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 220,
+            Margin = new Thickness(0, 0, 10, 0), ToolTip = text
+        };
+        BindTheme(label);
+        return label;
+    }
+
+    private ComboBox MakeBoolCombo(string key)
+    {
+        var combo = new ComboBox { Width = 120, VerticalAlignment = VerticalAlignment.Center, ItemsSource = BoolChoices };
+        var current = _currentAction?.Params.TryGetValue(key, out var v) == true ? v : "";
+        combo.SelectedIndex = current.Trim().ToLowerInvariant() switch
+        {
+            "true" or "1" => 1,
+            "false" or "0" => 2,
+            _ => 0,
+        };
+        return combo;
+    }
+
+    /// <summary>可编辑下拉：预置常用值（下拉选），也允许自由输入（如自定义引擎全路径）。</summary>
+    private static ComboBox MakeEditableCombo(string[] choices) =>
+        new() { Width = 320, IsEditable = true, VerticalAlignment = VerticalAlignment.Center, ItemsSource = choices.ToList() };
+
+    /// <summary>从表单控件收集参数值（通用类型；openTerminal 走 CollectOpenTerminalParams）。</summary>
     private void CollectParamValues(ActionDefinition a)
     {
         if (_paramRows.Count == 0) return;
+        if (a.Type == ActionType.OpenTerminal)
+        {
+            CollectOpenTerminalParams(a);
+            return;
+        }
         a.Params = _paramRows
-            .Where(r => !string.IsNullOrWhiteSpace(r.Box.Text))
-            .ToDictionary(r => r.Key, r => r.Box.Text.Trim(), StringComparer.Ordinal);
+            .Select(r => (r.Key, Value: r.Control switch
+            {
+                TextBox t => t.Text,
+                ComboBox c when !c.IsEditable => c.SelectedIndex switch { 1 => "true", 2 => "false", _ => "" },
+                ComboBox c => c.Text,
+                _ => ""
+            }))
+            .Where(r => !string.IsNullOrWhiteSpace(r.Value))
+            .ToDictionary(r => r.Key, r => r.Value.Trim(), StringComparer.Ordinal);
+    }
+
+    // ───────────────────────── openTerminal 专用面板 ─────────────────────────
+
+    /// <summary>规则表格行控件组（检测文件 / 指令 / 管理员 / 保持窗口 / 删除）。</summary>
+    private readonly List<(TextBox Detect, TextBox Command, ComboBox Admin, ComboBox Keep, Button Delete)> _ruleRows = new();
+    private ComboBox? _otShell;
+    private ComboBox? _otDirSource;
+    private TextBox? _otFixedPath;
+
+    private static readonly string[] OtShellChoices = ["cmd（默认）", "powershell"];
+    private static readonly string[] OtDirChoices = ["explorer（资源管理器当前目录，默认）", "fixed（固定目录）", "none（默认工作目录）"];
+    private static readonly string[] TriChoices = ["未选", "true", "false"];
+
+    private void BuildOpenTerminalPanel()
+    {
+        var p = _currentAction?.Params;
+
+        // 终端 / 目录来源 / 固定目录
+        var shellRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        shellRow.Children.Add(MakeLabel("终端"));
+        _otShell = new ComboBox { Width = 200, ItemsSource = OtShellChoices };
+        _otShell.SelectedIndex = string.Equals(p?.GetValueOrDefault("shell"), "powershell", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        shellRow.Children.Add(_otShell);
+        ParamPanel.Children.Add(shellRow);
+
+        var dirRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        dirRow.Children.Add(MakeLabel("目录来源"));
+        _otDirSource = new ComboBox { Width = 280, ItemsSource = OtDirChoices };
+        _otDirSource.SelectedIndex = (p?.GetValueOrDefault("dirSource") ?? "explorer").Trim().ToLowerInvariant() switch
+        {
+            "fixed" => 1,
+            "none" => 2,
+            _ => 0,
+        };
+        dirRow.Children.Add(_otDirSource);
+        ParamPanel.Children.Add(dirRow);
+
+        var pathRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        pathRow.Children.Add(MakeLabel("固定目录"));
+        _otFixedPath = new TextBox { Width = 320 };
+        _otFixedPath.Text = p?.GetValueOrDefault("path") ?? "";
+        pathRow.Children.Add(_otFixedPath);
+        ParamPanel.Children.Add(pathRow);
+
+        // 规则表格：表头 + 行
+        var header = new TextBlock { Text = "规则（按顺序匹配目录中的检测文件）", Margin = new Thickness(0, 12, 0, 4) };
+        BindTheme(header);
+        ParamPanel.Children.Add(header);
+
+        var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
+        foreach (var (h, w) in new[] { ("检测文件", 150), ("指令", 260), ("管理员", 70), ("保持窗口", 80), ("", 30) })
+        {
+            var tb = new TextBlock { Text = h, Width = w, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+            BindTheme(tb);
+            headerRow.Children.Add(tb);
+        }
+        ParamPanel.Children.Add(headerRow);
+
+        foreach (var rule in TerminalRules.Parse(p?.GetValueOrDefault("rules")))
+            AddRuleRow(rule);
+
+        var addBtn = new Button { Content = "＋ 添加规则", Margin = new Thickness(0, 6, 0, 0), Padding = new Thickness(10, 4, 10, 4) };
+        addBtn.Click += (_, _) => AddRuleRow();
+        ParamPanel.Children.Add(addBtn);
+
+        // 动作级默认（规则未选时回落到这里）
+        var defaultsHeader = new TextBlock { Text = "动作级默认（规则里未选时生效）", Margin = new Thickness(0, 12, 0, 4) };
+        BindTheme(defaultsHeader);
+        ParamPanel.Children.Add(defaultsHeader);
+
+        var adminRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        adminRow.Children.Add(MakeLabel("管理员运行"));
+        var adminCombo = new ComboBox { Width = 120, ItemsSource = TriChoices };
+        adminCombo.SelectedIndex = BoolComboIndex(p?.GetValueOrDefault("elevated"));
+        adminRow.Children.Add(adminCombo);
+        ParamPanel.Children.Add(adminRow);
+        _paramRows.Add(("elevated", adminCombo));
+
+        var keepRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        keepRow.Children.Add(MakeLabel("保持窗口"));
+        var keepCombo = new ComboBox { Width = 120, ItemsSource = TriChoices };
+        keepCombo.SelectedIndex = BoolComboIndex(p?.GetValueOrDefault("keepOpen"));
+        keepRow.Children.Add(keepCombo);
+        ParamPanel.Children.Add(keepRow);
+        _paramRows.Add(("keepOpen", keepCombo));
+    }
+
+    private static int BoolComboIndex(string? value) => (value ?? "").Trim().ToLowerInvariant() switch
+    {
+        "true" or "1" => 1,
+        "false" or "0" => 2,
+        _ => 0,
+    };
+
+    private void AddRuleRow(TerminalRule? rule = null)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
+
+        var detect = new TextBox { Width = 150 };
+        detect.Text = rule?.DetectFile ?? "";
+        row.Children.Add(detect);
+
+        var command = new TextBox { Width = 260 };
+        command.Text = rule?.Command ?? "";
+        row.Children.Add(command);
+
+        var admin = new ComboBox { Width = 70, ItemsSource = TriChoices, SelectedIndex = rule?.Admin == true ? 1 : 0 };
+        row.Children.Add(admin);
+
+        var keep = new ComboBox { Width = 80, ItemsSource = TriChoices, SelectedIndex = rule?.Keep == true ? 1 : 0 };
+        row.Children.Add(keep);
+
+        var delete = new Button { Content = "✕", Width = 30, Padding = new Thickness(0, 4, 0, 4), ToolTip = "删除此规则" };
+        row.Children.Add(delete);
+
+        var entry = (detect, command, admin, keep, delete);
+        delete.Click += (_, _) =>
+        {
+            ParamPanel.Children.Remove(row);
+            _ruleRows.Remove(entry);
+        };
+        _ruleRows.Add(entry);
+        ParamPanel.Children.Add(row);
+    }
+
+    /// <summary>代码后置创建的动态文字统一走主题资源（DynamicResource 随主题切换）。</summary>
+    private void BindTheme(System.Windows.Controls.TextBlock tb) =>
+        tb.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextLabel");
+
+    private void CollectOpenTerminalParams(ActionDefinition a)
+    {        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        if (_otShell?.SelectedIndex == 1) dict["shell"] = "powershell";
+        switch (_otDirSource?.SelectedIndex ?? 0)
+        {
+            case 1: dict["dirSource"] = "fixed"; break;
+            case 2: dict["dirSource"] = "none"; break;
+        }
+        if (!string.IsNullOrWhiteSpace(_otFixedPath?.Text)) dict["path"] = _otFixedPath.Text.Trim();
+
+        foreach (var r in _ruleRows.Where(r => !string.IsNullOrWhiteSpace(r.Detect.Text)))
+        {
+            var line = TerminalRules.ToLine(new TerminalRule(
+                r.Detect.Text.Trim(), r.Command.Text.Trim(),
+                r.Admin.SelectedIndex == 1 ? true : null,
+                r.Keep.SelectedIndex == 1 ? true : null));
+            dict["rules"] = dict.TryGetValue("rules", out var existing) ? existing + "\n" + line : line;
+        }
+
+        foreach (var (key, control) in _paramRows)
+        {
+            if (control is ComboBox c && c.SelectedIndex is 1 or 2)
+                dict[key] = c.SelectedIndex == 1 ? "true" : "false";
+        }
+
+        a.Params = dict;
     }
 
     private void OnNewAction(object sender, RoutedEventArgs e)

@@ -54,6 +54,28 @@ public sealed class PanelService
         var scene = SceneMatcher.Match(_config.Scenes.Scenes, fg.ProcessName);
         Log.Info($"唤起面板：前台 {fg.ProcessName} → 场景 {scene?.Id ?? "(未匹配)"}");
         w.ShowScene(scene, _config, fg);
+        ResolveEffectiveDirectory(fg);
+    }
+
+    private int _showGeneration;
+
+    /// <summary>资源管理器前台时异步解析活动标签目录，补显在面板标题栏（面板已先弹出，不阻塞）。</summary>
+    private void ResolveEffectiveDirectory(ForegroundInfo fg)
+    {
+        var generation = ++_showGeneration;
+        if (!string.Equals(fg.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase))
+            return;
+        var w = _window;
+        var hwnd = fg.Hwnd;
+        Task.Run(() =>
+        {
+            var dir = ExplorerDirectory.GetForegroundFolder(hwnd);
+            w?.Dispatcher.BeginInvoke(() =>
+            {
+                if (generation == _showGeneration && w.IsVisible)
+                    w.ShowEffectiveDirectory(dir);
+            });
+        });
     }
 
     /// <summary>重读磁盘配置；热键文本变化时触发重注册。</summary>
@@ -68,9 +90,55 @@ public sealed class PanelService
 
     public void ExecuteAction(ActionDefinition action)
     {
+        if (action.Type == ActionType.OpenTerminal)
+        {
+            ExecuteOpenTerminal(action);
+            return;
+        }
+
         var prev = _lastForeground;
         Log.Info($"执行动作 [{action.Id}] {action.Name}");
         try { _window?.Hide(); } catch { /* 隐藏失败不阻断执行 */ }
         Task.Run(() => _executor.Execute(action, prev));
+    }
+
+    /// <summary>openTerminal：后台解析目录与规则（Shell COM），再按 0/1/多命中分流。面板此时保持打开。</summary>
+    private void ExecuteOpenTerminal(ActionDefinition action)
+    {
+        Log.Info($"解析 openTerminal [{action.Id}]");
+        var fg = _lastForeground;
+        Task.Run(() =>
+        {
+            var resolution = OpenTerminalResolver.Resolve(action, fg);
+            var w = _window;
+            if (w is null) return;
+            w.Dispatcher.BeginInvoke(() => OnTerminalResolved(action, resolution));
+        });
+    }
+
+    private void OnTerminalResolved(ActionDefinition action, TerminalResolution resolution)
+    {
+        var w = _window;
+        if (w is null) return;
+
+        if (resolution.Error is { } error)
+        {
+            Log.Warn($"openTerminal 未执行: {error}");
+            w.ShowNotice(error);   // 面板内提示，气泡受系统通知设置影响不可靠
+            return;                // 面板保持打开，可改选其他动作
+        }
+
+        if (resolution.Matches.Count == 1)
+        {
+            var rule = resolution.Matches[0];
+            Log.Info($"openTerminal 唯一命中 [{action.Id}] {rule.DetectFile}");
+            w.Hide();
+            Task.Run(() => _executor.RunTerminal(action, resolution.Directory, rule));
+            return;
+        }
+
+        Log.Info($"openTerminal 多条命中 [{action.Id}]：{string.Join("、", resolution.Matches.Select(m => m.DetectFile))}");
+        w.ShowCommandPicker(resolution.Directory!, resolution.Matches,
+            rule => Task.Run(() => _executor.RunTerminal(action, resolution.Directory, rule)));
     }
 }

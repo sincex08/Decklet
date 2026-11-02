@@ -33,6 +33,7 @@ v0.2 新增：
 - 动作包导入导出（见下文"动作包"）
 - 开机自启（设置通用页开关，免管理员；程序移动位置后自动跟随修正）
 - 界面主题：跟随系统 / 深色 / 浅色（设置通用页切换，保存后立即生效）
+- `openTerminal` 智能目录动作：识别资源管理器当前目录，按规则（每行「检测文件=指令」）开终端执行——比如当前目录有 `nginx.exe` 就启动 Nginx，多个命中时面板内让你选
 
 ## 快速开始
 
@@ -117,6 +118,25 @@ dotnet publish F:\C-Code\MySelf\Decklet\src\Decklet.App -c Release -r win-x64 --
 ```
 
 然后在任意场景的 `actions` 数组里加入 `"my-action"` 即可。各类型参数见 `SPEC.md` 附录。
+
+`openTerminal` 的动作文件示例（在资源管理器当前目录按文件识别开终端）：
+
+```json
+{
+  "id": "run-project",
+  "name": "启动当前项目",
+  "icon": "▶",
+  "type": "openTerminal",
+  "params": {
+    "shell": "cmd",
+    "dirSource": "explorer",
+    "rules": "package.json=npm run dev\npackage.json=npm test\ndocker-compose.yml=docker compose up -d",
+    "keepOpen": "true"
+  }
+}
+```
+
+规则按行书写、按顺序匹配；**同一检测文件可以配多行**（比如 `package.json` 同时给出 dev/test 两条命令），目录里命中多条时会弹面板让你选。某条规则需要管理员或执行后保留窗口，在行尾加 `|admin` / `|keep`（如 `nginx.exe=start /b nginx.exe|admin`），只作用于该条。
 
 ## 路线图
 

@@ -7,7 +7,8 @@ public enum ActionType
     LaunchApp,
     RunCommand,
     SendKeys,
-    PowerShell
+    PowerShell,
+    OpenTerminal
 }
 
 /// <summary>

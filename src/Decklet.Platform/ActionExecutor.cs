@@ -29,6 +29,9 @@ public sealed class ActionExecutor
                 case ActionType.RunCommand: RunCommand(action); break;
                 case ActionType.SendKeys: SendKeys(action, previousForegroundHwnd); break;
                 case ActionType.PowerShell: RunPowerShell(action); break;
+                case ActionType.OpenTerminal:
+                    Log.Warn($"openTerminal 需经面板服务编排（目录解析/多命中选择），不应直调执行器 [{action.Id}]");
+                    break;
                 default:
                     Log.Warn($"未知动作类型: {action.Type} [{action.Id}]");
                     break;
@@ -171,6 +174,84 @@ public sealed class ActionExecutor
             psi.WindowStyle = ProcessWindowStyle.Hidden;
         }
         Process.Start(psi);
+    }
+
+    /// <summary>
+    /// openTerminal 最终执行：在目标目录开终端并跑命令。规则级 admin/keep 优先，未选回落动作级参数。
+    /// 命令经临时启动脚本回显后执行——窗口里能看到"执行: xxx"与退出码，避免静默命令无反馈。
+    /// </summary>
+    public void RunTerminal(ActionDefinition a, string? workingDir, TerminalRule rule)
+    {
+        try
+        {
+            var shell = Param(a, "shell", "cmd").Trim().ToLowerInvariant();
+            var keepOpen = rule.Keep ?? IsTrue(Param(a, "keepOpen"));
+            var elevated = rule.Admin ?? IsTrue(Param(a, "elevated"));
+            var command = rule.Command;
+
+            ProcessStartInfo psi;
+            if (shell == "powershell")
+            {
+                string args;
+                if (command.Length > 0)
+                {
+                    var quoted = command.Replace("'", "''");
+                    var script =
+                        $"Write-Host '执行: {quoted}' -ForegroundColor DarkGray\n" +
+                        $"{command}\n" +
+                        "Write-Host \"完成（退出码 $LASTEXITCODE）\" -ForegroundColor DarkGray\n";
+                    var b64 = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+                    args = (keepOpen ? "-NoExit " : "") + $"-EncodedCommand {b64}";
+                }
+                else
+                {
+                    args = keepOpen ? "-NoExit" : "";
+                }
+                psi = new ProcessStartInfo("powershell.exe", args);
+            }
+            else
+            {
+                string args;
+                if (command.Length > 0)
+                {
+                    var bat = WriteCmdLauncher(a, command);
+                    args = keepOpen ? $"/k call \"{bat}\"" : $"/c call \"{bat}\"";
+                }
+                else
+                {
+                    args = keepOpen ? "/k" : "/c";
+                }
+                psi = new ProcessStartInfo("cmd.exe", args);
+            }
+
+            psi.UseShellExecute = true;   // 终端窗口必须可见
+            if (elevated) psi.Verb = "runas";
+            if (!string.IsNullOrWhiteSpace(workingDir)) psi.WorkingDirectory = workingDir;
+            Process.Start(psi);
+            Log.Info($"终端已启动 [{a.Id}] dir={workingDir ?? "(默认)"} cmd={command}" +
+                     (elevated ? "（管理员）" : "") + (keepOpen ? "（保持窗口）" : ""));
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"终端启动失败 [{a.Id}]", ex);
+        }
+    }
+
+    /// <summary>生成临时 cmd 启动脚本：回显待执行命令，执行后显示退出码（keepOpen 时提示符保留可继续操作）。</summary>
+    private static string WriteCmdLauncher(ActionDefinition a, string command)
+    {
+        var safeId = string.Concat(a.Id.Where(ch => Path.GetInvalidFileNameChars().IndexOf(ch) < 0));
+        var bat = Path.Combine(Path.GetTempPath(), $"decklet-{safeId}.cmd");
+        var content =
+            "@echo off\r\n" +
+            "chcp 65001 >nul\r\n" +
+            $"title Decklet · {a.Name}\r\n" +
+            $"echo 执行: {command}\r\n" +
+            command + "\r\n" +
+            "echo.\r\n" +
+            "echo 完成（退出码 %errorlevel%）\r\n";
+        File.WriteAllText(bat, content, new UTF8Encoding(false));
+        return bat;
     }
 
     /// <summary>相对路径相对动作文件夹解析；支持 %ENV% 展开。</summary>

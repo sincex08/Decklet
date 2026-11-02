@@ -7,6 +7,7 @@ global using Button = System.Windows.Controls.Button;
 global using CheckBox = System.Windows.Controls.CheckBox;
 global using ComboBox = System.Windows.Controls.ComboBox;
 global using ComboBoxItem = System.Windows.Controls.ComboBoxItem;
+global using Control = System.Windows.Controls.Control;
 global using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 global using ListBox = System.Windows.Controls.ListBox;
 global using ListBoxItem = System.Windows.Controls.ListBoxItem;

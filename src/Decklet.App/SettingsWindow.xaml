@@ -114,8 +114,17 @@
                                     </ControlTemplate>
                                 </ToggleButton.Template>
                             </ToggleButton>
-                            <ContentPresenter Margin="9,4,24,4" VerticalAlignment="Center"
-                                              Content="{TemplateBinding SelectionBoxItem}" />
+                            <!-- 内容层不吃鼠标事件，点击框内任意位置都能开合下拉 -->
+                            <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False" Margin="9,4,24,4"
+                                              VerticalAlignment="Center"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" />
+                            <!-- 可编辑下拉（如引擎）的输入框，ComboBox 按部件名自动接管文本同步 -->
+                            <TextBox x:Name="PART_EditableTextBox" Margin="8,3,24,3" VerticalAlignment="Center"
+                                     Background="Transparent" BorderThickness="0" Padding="0"
+                                     Focusable="True" Visibility="Collapsed"
+                                     Foreground="{TemplateBinding Foreground}" CaretBrush="{DynamicResource Text}" />
                             <Popup IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Placement="Bottom">
                                 <Border Background="{DynamicResource BgPopup}" BorderBrush="{DynamicResource Border}" BorderThickness="1" CornerRadius="4"
                                         MinWidth="{TemplateBinding ActualWidth}" MaxHeight="260" Margin="0,2,0,0">
@@ -125,6 +134,12 @@
                                 </Border>
                             </Popup>
                         </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEditable" Value="True">
+                                <Setter TargetName="ContentSite" Property="Visibility" Value="Collapsed" />
+                                <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -165,13 +180,14 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ScrollBar">
-                        <Grid SnapsToDevicePixels="True">
+                        <!-- 固定细条宽度设在模板子元素上（不被系统默认宽度压制），竖向默认 -->
+                        <Grid x:Name="Root" SnapsToDevicePixels="True" Width="7" HorizontalAlignment="Center">
                             <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
                                 <Track.Thumb>
-                                    <Thumb>
+                                    <Thumb x:Name="Thumb" MinHeight="18" Focusable="False">
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
-                                                <Border x:Name="T" Background="{DynamicResource TextHint}" CornerRadius="3"
+                                                <Border x:Name="T" Background="{DynamicResource TextHint}" CornerRadius="3.5"
                                                         SnapsToDevicePixels="True" />
                                                 <ControlTemplate.Triggers>
                                                     <Trigger Property="IsMouseOver" Value="True">
@@ -185,12 +201,14 @@
                             </Track>
                         </Grid>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="Orientation" Value="Vertical">
-                                <Setter Property="Width" Value="8" />
-                            </Trigger>
                             <Trigger Property="Orientation" Value="Horizontal">
-                                <Setter Property="Height" Value="8" />
+                                <Setter TargetName="Root" Property="Width" Value="Auto" />
+                                <Setter TargetName="Root" Property="Height" Value="7" />
+                                <Setter TargetName="Root" Property="HorizontalAlignment" Value="Stretch" />
+                                <Setter TargetName="Root" Property="VerticalAlignment" Value="Center" />
+                                <Setter TargetName="PART_Track" Property="Orientation" Value="Horizontal" />
                                 <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False" />
+                                <Setter TargetName="Thumb" Property="MinWidth" Value="18" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -369,7 +387,7 @@
                     </DockPanel>
 
                     <ScrollViewer Grid.Column="1" Margin="18,0,0,0"
-                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
                         <StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2">
                                 <TextBlock Style="{StaticResource FieldLabel}" Text="标识 ID" />

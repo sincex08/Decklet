@@ -45,10 +45,12 @@
 7. 动作包导入导出：设置窗口动作页"导入包… / 导出所选…"，格式为 `.decklet.zip`（若干 `actions/<id>/` 文件夹 + 可选 `pack.json`）；id 冲突默认跳过、可选覆盖；导入立即生效，不参与保存/取消事务。
 8. 开机自启（可配置）：设置通用页开关，写入 HKCU 注册表 Run 键（免管理员）；注册表为唯一事实源，不写 settings.json；程序移动位置后下次启动自动校正注册表路径。
 9. 设置界面主题：跟随系统（读注册表 AppsUseLightTheme）/ 深色 / 浅色三档，保存或"应用"后立即生效；颜色全部经主题资源字典（Dark/Light.xaml），设置窗口之外的面板保持深色浮层。
+10. openTerminal 智能目录动作：识别资源管理器当前目录，按规则（每行「检测文件=指令」，规则级 `|admin`/`|keep` 覆盖动作级默认）开终端执行；0 命中面板内提示、1 命中直接执行、多条命中面板原地切换为指令选择页（数字键/点击/方向键，Esc 取消不执行）；资源管理器前台时面板标题栏显示当前生效目录。
+11. 设置窗口表单易用性：布尔参数（管理员运行/显示窗口/等待完成/保持窗口）一律三态下拉「默认/true/false」（未选=不写入，提示文案说明默认行为）；引擎等枚举参数用可编辑下拉（预置 powershell.exe/pwsh.exe，可手输）；openTerminal 用专用规则表格（每行：检测文件/指令/管理员/保持窗口，可增删）；参数标签自适应宽度、超长省略号+悬浮全文。
 
 ### 验收
 
-见 TEST-CHECKLIST.md 的 G / H / J / K / L 节。
+见 TEST-CHECKLIST.md 的 G / H / J / K / L / M 节。
 
 ### 动作类型参数附录
 
@@ -60,6 +62,7 @@
 | `runCommand` | `path`, `args?`, `visible?`, `waitForExit?` | 默认隐藏窗口 |
 | `sendKeys` | `keys` 或 `text` | `keys` 如 `Ctrl+Shift+T`；`text` 为字面文本（Unicode 注入） |
 | `powerShell` | `script` 或 `scriptFile`, `visible?`, `executable?` | 内联脚本用 -EncodedCommand 传递，免转义；默认 powershell.exe |
+| `openTerminal` | `shell?`(cmd/powershell), `dirSource?`(explorer/fixed/none), `path?`, `rules`（每行 `检测文件=指令[\|admin][\|keep]`）, `keepOpen?`, `elevated?` | explorer=取资源管理器活动标签目录；按规则顺序匹配目录中的检测文件；**同一检测文件可配多行**；规则级 `admin`/`keep` 覆盖动作级默认（未标则回落）；多条命中弹面板选择，无命中面板内提示；终端窗口内**回显待执行命令与完成退出码**（临时启动脚本实现），可选管理员 |
 
 ## 验收标准
 
