@@ -1,3 +1,4 @@
+using Avalonia.Threading;
 using Decklet.Core.Data;
 using Decklet.Core.Logging;
 using Decklet.Core.Matching;
@@ -27,16 +28,13 @@ public sealed class PanelService
         _executor = new ActionExecutor(store);
     }
 
-    public IntPtr WindowHandle => _window?.EnsureHandle() ?? IntPtr.Zero;
-
     public void Initialize(AppConfig config)
     {
         _config = config;
         _window = new PanelWindow(this);
-        _ = _window.EnsureHandle();
     }
 
-    public void Toggle()
+    public void Toggle(IntPtr? foregroundOverride = null)
     {
         var w = _window;
         if (w is null) return;
@@ -50,6 +48,8 @@ public sealed class PanelService
         ReloadFromDisk();
 
         var fg = Foreground.Get();
+        if (foregroundOverride is { } forced && forced != IntPtr.Zero)
+            fg = new ForegroundInfo(forced, "explorer", null, false);   // 自测钩子用
         _lastForeground = fg.Hwnd;
         var scene = SceneMatcher.Match(_config.Scenes.Scenes, fg.ProcessName);
         Log.Info($"唤起面板：前台 {fg.ProcessName} → 场景 {scene?.Id ?? "(未匹配)"}");
@@ -70,10 +70,12 @@ public sealed class PanelService
         Task.Run(() =>
         {
             var dir = ExplorerDirectory.GetForegroundFolder(hwnd);
-            w?.Dispatcher.BeginInvoke(() =>
+            Dispatcher.UIThread.Post(() =>
             {
-                if (generation == _showGeneration && w.IsVisible)
+                if (generation == _showGeneration && w is { IsVisible: true })
                     w.ShowEffectiveDirectory(dir);
+                else
+                    Log.Info($"面板目录回填跳过：gen={generation}/{_showGeneration} visible={w?.IsVisible} dir={dir ?? "(null)"}");
             });
         });
     }
@@ -110,9 +112,7 @@ public sealed class PanelService
         Task.Run(() =>
         {
             var resolution = OpenTerminalResolver.Resolve(action, fg);
-            var w = _window;
-            if (w is null) return;
-            w.Dispatcher.BeginInvoke(() => OnTerminalResolved(action, resolution));
+            Dispatcher.UIThread.Post(() => OnTerminalResolved(action, resolution));
         });
     }
 

@@ -37,7 +37,7 @@ v0.2 新增：
 
 ## 快速开始
 
-需要 .NET 10 SDK（构建机），运行不依赖任何第三方包。
+需要 .NET 10 SDK（构建机）。运行依赖 Avalonia（三个本地 UI 包，无联网、无遥测）。
 
 ```powershell
 dotnet build F:\C-Code\MySelf\Decklet\Decklet.slnx -c Release

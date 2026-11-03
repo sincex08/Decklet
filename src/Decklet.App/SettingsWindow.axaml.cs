@@ -1,18 +1,22 @@
 using System.IO;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Input;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Platform.Storage;
 using Decklet.Core.Data;
 using Decklet.Core.Logging;
 using Decklet.Core.Models;
 using Decklet.Core.Parsing;
-using Decklet.Core.Parsing;
+using Decklet.Platform;
 
 namespace Decklet.App;
 
 /// <summary>
-/// 可视化配置界面：通用 / 场景 / 动作 三个页签。
-/// 编辑在内存副本上进行，"保存"时整体落盘并触发重载（含热键重注册）。
+/// 可视化配置界面（Avalonia）：通用 / 场景 / 动作 三个导航页。
+/// 编辑在内存副本上进行，"保存"整体落盘 + 重载（热键自动重注册）；"应用"同保存但不关窗；"取消"丢弃。
 /// </summary>
 public partial class SettingsWindow : Window
 {
@@ -27,10 +31,10 @@ public partial class SettingsWindow : Window
         "openTerminal — 在目录开终端并运行指令"
     ];
 
-    /// <summary>字段种类：Text=文本；Bool=三态下拉（未选=不写入该键，用默认行为）；EditableCombo=可编辑下拉（预置常用值，可手输）。</summary>
-    private enum FieldKind { Text, Bool, EditableCombo }
+    /// <summary>字段种类：Text=文本；Bool=三态下拉（未选=不写入该键，用默认行为）。</summary>
+    private enum FieldKind { Text, Bool }
 
-    private sealed record ParamField(string Label, string Key, FieldKind Kind = FieldKind.Text, string[]? Choices = null);
+    private sealed record ParamField(string Label, string Key, FieldKind Kind = FieldKind.Text);
 
     private static readonly ParamField[][] ParamFieldsPerType =
     [
@@ -40,7 +44,7 @@ public partial class SettingsWindow : Window
         [new("命令", "path"), new("参数", "args"), new("显示窗口", "visible", FieldKind.Bool), new("等待完成", "waitForExit", FieldKind.Bool)],
         [new("按键组合", "keys"), new("输入文本", "text")],
         [new("内联脚本", "script"), new("脚本文件", "scriptFile"), new("显示窗口", "visible", FieldKind.Bool),
-         new("引擎", "executable", FieldKind.EditableCombo, ["powershell.exe", "pwsh.exe"])],
+         new("引擎", "executable")],
     ];
 
     private static readonly string?[] ParamHintsPerType =
@@ -53,31 +57,40 @@ public partial class SettingsWindow : Window
         "内联脚本与脚本文件二选一；显示窗口默认否"
     ];
 
-    private static readonly string[] BoolChoices = ["默认", "true", "false"];
-
     private static readonly string[] ThemeDisplayNames = ["跟随系统", "深色", "浅色"];
+    private static readonly string[] BoolChoices = ["默认", "true", "false"];
+    private static readonly string[] TriChoices = ["未选", "true", "false"];
 
     private readonly ConfigStore _store;
     private readonly Action _onSaved;
+    private readonly Action _onClosed;
 
     private List<Scene> _scenes = new();
     private List<ActionDefinition> _actions = new();
     private readonly HashSet<string> _deletedActions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _sceneIsNew = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _actionIsNew = new(StringComparer.OrdinalIgnoreCase);
 
     private Scene? _currentScene;
     private ActionDefinition? _currentAction;
     private readonly List<(string Key, Control Control)> _paramRows = new();
     private bool _syncing;
 
-    public SettingsWindow(ConfigStore store, Action onSaved)
+    public SettingsWindow(ConfigStore store, Action onSaved, Action onClosed)
     {
         _store = store;
         _onSaved = onSaved;
+        _onClosed = onClosed;
         InitializeComponent();
 
         TypeBox.ItemsSource = TypeDisplayNames;
         ThemeBox.ItemsSource = ThemeDisplayNames;
         DataRootText.Text = _store.Root;
+        NavList.SelectedIndex = 0;
+
+        HotkeyBox.AddHandler(KeyDownEvent, OnHotkeyKeyDown, RoutingStrategies.Tunnel);
+        Closed += (_, _) => _onClosed();
+
         LoadFromStore();
     }
 
@@ -105,20 +118,21 @@ public partial class SettingsWindow : Window
             .ToList();
 
         HotkeyBox.Text = config.Settings.Hotkey;
-        HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderValid");
         ThemeBox.SelectedIndex = (int)UiThemeParser.Parse(config.Settings.Theme);
         ColumnsSlider.Value = config.Settings.Panel.Columns;
         ButtonSizeSlider.Value = config.Settings.Panel.ButtonSize;
         OpacitySlider.Value = config.Settings.Panel.Opacity;
-        AutostartBox.IsChecked = Decklet.Platform.Autostart.IsEnabled(CurrentExePath);
+        AutostartBox.IsChecked = Autostart.IsEnabled(CurrentExePath);
 
         RefreshSceneList(0);
         RefreshActionList(0);
         RefreshAddCombo();
     }
 
-    private string SceneDisplay(Scene s) => string.IsNullOrWhiteSpace(s.Name) ? s.Id : $"{s.Name}（{s.Id}）";
-    private string ActionDisplay(ActionDefinition a) => $"{a.Icon} {a.Name}（{a.Id}）";
+    private static string CurrentExePath => Environment.ProcessPath ?? "";
+
+    private static string SceneDisplay(Scene s) => string.IsNullOrWhiteSpace(s.Name) ? s.Id : $"{s.Name}（{s.Id}）";
+    private static string ActionDisplay(ActionDefinition a) => $"{a.Icon} {a.Name}（{a.Id}）";
 
     private void RefreshSceneList(int index)
     {
@@ -147,9 +161,23 @@ public partial class SettingsWindow : Window
         _syncing = false;
     }
 
+    // ───────────────────────── 导航页切换 ─────────────────────────
+
+    private void NavList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing) return;
+        var tag = (NavList.SelectedItem as ListBoxItem)?.Tag as string;
+        GeneralPage.IsVisible = tag == "general";
+        ScenesPage.IsVisible = tag == "scenes";
+        ActionsPage.IsVisible = tag == "actions";
+        FlushSceneEditor();
+        FlushActionEditor();
+        RefreshAddCombo();
+    }
+
     // ───────────────────────── 场景页 ─────────────────────────
 
-    private void OnSceneSelected(object sender, SelectionChangedEventArgs e)
+    private void OnSceneSelected(object? sender, SelectionChangedEventArgs e)
     {
         if (_syncing) return;
         FlushSceneEditor();
@@ -185,9 +213,6 @@ public partial class SettingsWindow : Window
             ? $"{id}（{a.Name}）"
             : $"{id}（动作不存在）");
 
-    private readonly HashSet<string> _sceneIsNew = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _actionIsNew = new(StringComparer.OrdinalIgnoreCase);
-
     private void FlushSceneEditor()
     {
         var s = _currentScene;
@@ -208,7 +233,7 @@ public partial class SettingsWindow : Window
             s.Actions = deck.Select(r => r.Id).ToList();
     }
 
-    private void OnNewScene(object sender, RoutedEventArgs e)
+    private void OnNewScene(object? sender, RoutedEventArgs e)
     {
         FlushSceneEditor();
         var id = UniqueId("scene", _scenes.Select(s => s.Id));
@@ -217,16 +242,13 @@ public partial class SettingsWindow : Window
         RefreshSceneList(_scenes.Count - 1);
     }
 
-    private void OnDeleteScene(object sender, RoutedEventArgs e)
+    private async void OnDeleteScene(object? sender, RoutedEventArgs e)
     {
         if (_currentScene is null) return;
-        var isDefault = _currentScene.Match.ProcessNames.Count == 0;
-        var confirm = MessageBox.Show(this, $"删除场景「{_currentScene.Name}（{_currentScene.Id}）」？",
-            "Decklet", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (confirm != MessageBoxResult.Yes) return;
-        if (isDefault && _scenes.Count > 1)
-            MessageBox.Show(this, "提示：已删除默认场景，未匹配任何规则的程序将没有可用面板。",
-                "Decklet", MessageBoxButton.OK, MessageBoxImage.Information);
+        var confirm = await Dialogs.Show(this, $"删除场景「{_currentScene.Name}（{_currentScene.Id}）」？", "删除", "取消");
+        if (confirm != 0) return;
+        if (_currentScene.Match.ProcessNames.Count == 0 && _scenes.Count > 1)
+            await Dialogs.Show(this, "提示：已删除默认场景，未匹配任何规则的程序将没有可用面板。", "知道了");
 
         _sceneIsNew.Remove(_currentScene.Id);
         _scenes.Remove(_currentScene);
@@ -234,7 +256,7 @@ public partial class SettingsWindow : Window
         RefreshSceneList(0);
     }
 
-    private void OnDeckAdd(object sender, RoutedEventArgs e)
+    private void OnDeckAdd(object? sender, RoutedEventArgs e)
     {
         if (_currentScene is null || AddActionCombo.SelectedItem is not string id) return;
         if (_currentScene.Actions.Contains(id))
@@ -247,8 +269,8 @@ public partial class SettingsWindow : Window
         DeckList.SelectedIndex = _currentScene.Actions.Count - 1;
     }
 
-    private void OnDeckUp(object sender, RoutedEventArgs e) => MoveDeck(-1);
-    private void OnDeckDown(object sender, RoutedEventArgs e) => MoveDeck(1);
+    private void OnDeckUp(object? sender, RoutedEventArgs e) => MoveDeck(-1);
+    private void OnDeckDown(object? sender, RoutedEventArgs e) => MoveDeck(1);
 
     private void MoveDeck(int delta)
     {
@@ -261,7 +283,7 @@ public partial class SettingsWindow : Window
         DeckList.SelectedIndex = j;
     }
 
-    private void OnDeckRemove(object sender, RoutedEventArgs e)
+    private void OnDeckRemove(object? sender, RoutedEventArgs e)
     {
         if (_currentScene is null) return;
         var i = DeckList.SelectedIndex;
@@ -273,7 +295,7 @@ public partial class SettingsWindow : Window
 
     // ───────────────────────── 动作页 ─────────────────────────
 
-    private void OnActionSelected(object sender, SelectionChangedEventArgs e)
+    private void OnActionSelected(object? sender, SelectionChangedEventArgs e)
     {
         if (_syncing) return;
         FlushActionEditor();
@@ -316,7 +338,7 @@ public partial class SettingsWindow : Window
         CollectParamValues(a);
     }
 
-    private void OnTypeChanged(object sender, SelectionChangedEventArgs e)
+    private void OnTypeChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_syncing || _currentAction is null || TypeBox.SelectedIndex < 0) return;
         CollectParamValues(_currentAction);   // 保留同键值
@@ -343,20 +365,14 @@ public partial class SettingsWindow : Window
             var fields = ParamFieldsPerType[(int)Math.Min((int)type, ParamFieldsPerType.Length - 1)];
             foreach (var field in fields)
             {
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
                 row.Children.Add(MakeLabel(field.Label));
-                Control control = field.Kind switch
-                {
-                    FieldKind.Bool => MakeBoolCombo(field.Key),
-                    FieldKind.EditableCombo => MakeEditableCombo(field.Choices ?? []),
-                    _ => new TextBox { Width = 320 },
-                };
-                if (_currentAction is not null && _currentAction.Params.TryGetValue(field.Key, out var v))
-                {
-                    if (control is TextBox box) box.Text = v;
-                    else if (control is ComboBox editable && field.Kind == FieldKind.EditableCombo)
-                        editable.Text = v;
-                }
+                Control control = field.Kind == FieldKind.Bool
+                    ? MakeBoolCombo(field.Key)
+                    : new TextBox { Width = 320 };
+                if (_currentAction is not null && _currentAction.Params.TryGetValue(field.Key, out var v) &&
+                    control is TextBox box)
+                    box.Text = v;
                 row.Children.Add(control);
                 ParamPanel.Children.Add(row);
                 _paramRows.Add((field.Key, control));
@@ -366,24 +382,14 @@ public partial class SettingsWindow : Window
         _syncing = false;
     }
 
-    /// <summary>标签自适应宽度（最长 220），超长省略号+悬浮完整文字，解决长标签被输入框盖住。</summary>
-    private TextBlock MakeLabel(string text)
-    {
-        var label = new TextBlock
-        {
-            Text = text, VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 220,
-            Margin = new Thickness(0, 0, 10, 0), ToolTip = text
-        };
-        BindTheme(label);
-        return label;
-    }
+    private static TextBlock MakeLabel(string text) =>
+        new() { Text = text, VerticalAlignment = VerticalAlignment.Center, MinWidth = 92, Margin = new Thickness(0, 0, 14, 0) };
 
     private ComboBox MakeBoolCombo(string key)
     {
         var combo = new ComboBox { Width = 120, VerticalAlignment = VerticalAlignment.Center, ItemsSource = BoolChoices };
         var current = _currentAction?.Params.TryGetValue(key, out var v) == true ? v : "";
-        combo.SelectedIndex = current.Trim().ToLowerInvariant() switch
+        combo.SelectedIndex = (current ?? "").Trim().ToLowerInvariant() switch
         {
             "true" or "1" => 1,
             "false" or "0" => 2,
@@ -392,11 +398,6 @@ public partial class SettingsWindow : Window
         return combo;
     }
 
-    /// <summary>可编辑下拉：预置常用值（下拉选），也允许自由输入（如自定义引擎全路径）。</summary>
-    private static ComboBox MakeEditableCombo(string[] choices) =>
-        new() { Width = 320, IsEditable = true, VerticalAlignment = VerticalAlignment.Center, ItemsSource = choices.ToList() };
-
-    /// <summary>从表单控件收集参数值（通用类型；openTerminal 走 CollectOpenTerminalParams）。</summary>
     private void CollectParamValues(ActionDefinition a)
     {
         if (_paramRows.Count == 0) return;
@@ -409,8 +410,7 @@ public partial class SettingsWindow : Window
             .Select(r => (r.Key, Value: r.Control switch
             {
                 TextBox t => t.Text,
-                ComboBox c when !c.IsEditable => c.SelectedIndex switch { 1 => "true", 2 => "false", _ => "" },
-                ComboBox c => c.Text,
+                ComboBox c => c.SelectedIndex switch { 1 => "true", 2 => "false", _ => "" },
                 _ => ""
             }))
             .Where(r => !string.IsNullOrWhiteSpace(r.Value))
@@ -419,7 +419,6 @@ public partial class SettingsWindow : Window
 
     // ───────────────────────── openTerminal 专用面板 ─────────────────────────
 
-    /// <summary>规则表格行控件组（检测文件 / 指令 / 管理员 / 保持窗口 / 删除）。</summary>
     private readonly List<(TextBox Detect, TextBox Command, ComboBox Admin, ComboBox Keep, Button Delete)> _ruleRows = new();
     private ComboBox? _otShell;
     private ComboBox? _otDirSource;
@@ -427,23 +426,21 @@ public partial class SettingsWindow : Window
 
     private static readonly string[] OtShellChoices = ["cmd（默认）", "powershell"];
     private static readonly string[] OtDirChoices = ["explorer（资源管理器当前目录，默认）", "fixed（固定目录）", "none（默认工作目录）"];
-    private static readonly string[] TriChoices = ["未选", "true", "false"];
 
     private void BuildOpenTerminalPanel()
     {
         var p = _currentAction?.Params;
 
-        // 终端 / 目录来源 / 固定目录
-        var shellRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        var shellRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         shellRow.Children.Add(MakeLabel("终端"));
         _otShell = new ComboBox { Width = 200, ItemsSource = OtShellChoices };
         _otShell.SelectedIndex = string.Equals(p?.GetValueOrDefault("shell"), "powershell", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         shellRow.Children.Add(_otShell);
         ParamPanel.Children.Add(shellRow);
 
-        var dirRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        var dirRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         dirRow.Children.Add(MakeLabel("目录来源"));
-        _otDirSource = new ComboBox { Width = 280, ItemsSource = OtDirChoices };
+        _otDirSource = new ComboBox { Width = 300, ItemsSource = OtDirChoices };
         _otDirSource.SelectedIndex = (p?.GetValueOrDefault("dirSource") ?? "explorer").Trim().ToLowerInvariant() switch
         {
             "fixed" => 1,
@@ -453,51 +450,55 @@ public partial class SettingsWindow : Window
         dirRow.Children.Add(_otDirSource);
         ParamPanel.Children.Add(dirRow);
 
-        var pathRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        var pathRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         pathRow.Children.Add(MakeLabel("固定目录"));
         _otFixedPath = new TextBox { Width = 320 };
         _otFixedPath.Text = p?.GetValueOrDefault("path") ?? "";
         pathRow.Children.Add(_otFixedPath);
         ParamPanel.Children.Add(pathRow);
 
-        // 规则表格：表头 + 行
-        var header = new TextBlock { Text = "规则（按顺序匹配目录中的检测文件）", Margin = new Thickness(0, 12, 0, 4) };
-        BindTheme(header);
+        var header = new TextBlock
+        {
+            Text = "规则（按顺序匹配目录中的检测文件）",
+            FontWeight = Avalonia.Media.FontWeight.SemiBold,
+            Margin = new Thickness(0, 10, 0, 0),
+        };
         ParamPanel.Children.Add(header);
 
-        var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
-        foreach (var (h, w) in new[] { ("检测文件", 150), ("指令", 260), ("管理员", 70), ("保持窗口", 80), ("", 30) })
-        {
-            var tb = new TextBlock { Text = h, Width = w, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
-            BindTheme(tb);
-            headerRow.Children.Add(tb);
-        }
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("160,*,80,96,34") };
+        foreach (var (h, col) in new[] { ("检测文件", 0), ("指令", 1), ("管理员", 2), ("保持窗口", 3) })
+            headerRow.Children.Add(new TextBlock
+            {
+                Text = h, FontSize = 11, Opacity = 0.6, [Grid.ColumnProperty] = col,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
         ParamPanel.Children.Add(headerRow);
 
         foreach (var rule in TerminalRules.Parse(p?.GetValueOrDefault("rules")))
             AddRuleRow(rule);
 
-        var addBtn = new Button { Content = "＋ 添加规则", Margin = new Thickness(0, 6, 0, 0), Padding = new Thickness(10, 4, 10, 4) };
+        var addBtn = new Button { Content = "＋ 添加规则", Margin = new Thickness(0, 6, 0, 0) };
         addBtn.Click += (_, _) => AddRuleRow();
         ParamPanel.Children.Add(addBtn);
 
-        // 动作级默认（规则未选时回落到这里）
-        var defaultsHeader = new TextBlock { Text = "动作级默认（规则里未选时生效）", Margin = new Thickness(0, 12, 0, 4) };
-        BindTheme(defaultsHeader);
+        var defaultsHeader = new TextBlock
+        {
+            Text = "动作级默认（规则里未选时生效）",
+            FontWeight = Avalonia.Media.FontWeight.SemiBold,
+            Margin = new Thickness(0, 12, 0, 0),
+        };
         ParamPanel.Children.Add(defaultsHeader);
 
-        var adminRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        var adminRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         adminRow.Children.Add(MakeLabel("管理员运行"));
-        var adminCombo = new ComboBox { Width = 120, ItemsSource = TriChoices };
-        adminCombo.SelectedIndex = BoolComboIndex(p?.GetValueOrDefault("elevated"));
+        var adminCombo = new ComboBox { Width = 120, ItemsSource = TriChoices, SelectedIndex = BoolComboIndex(p?.GetValueOrDefault("elevated")) };
         adminRow.Children.Add(adminCombo);
         ParamPanel.Children.Add(adminRow);
         _paramRows.Add(("elevated", adminCombo));
 
-        var keepRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 3) };
+        var keepRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         keepRow.Children.Add(MakeLabel("保持窗口"));
-        var keepCombo = new ComboBox { Width = 120, ItemsSource = TriChoices };
-        keepCombo.SelectedIndex = BoolComboIndex(p?.GetValueOrDefault("keepOpen"));
+        var keepCombo = new ComboBox { Width = 120, ItemsSource = TriChoices, SelectedIndex = BoolComboIndex(p?.GetValueOrDefault("keepOpen")) };
         keepRow.Children.Add(keepCombo);
         ParamPanel.Children.Add(keepRow);
         _paramRows.Add(("keepOpen", keepCombo));
@@ -512,23 +513,24 @@ public partial class SettingsWindow : Window
 
     private void AddRuleRow(TerminalRule? rule = null)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 2) };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("160,*,80,96,34"), ColumnSpacing = 6 };
 
-        var detect = new TextBox { Width = 150 };
+        var detect = new TextBox { [Grid.ColumnProperty] = 0 };
         detect.Text = rule?.DetectFile ?? "";
         row.Children.Add(detect);
 
-        var command = new TextBox { Width = 260 };
+        var command = new TextBox { [Grid.ColumnProperty] = 1 };
         command.Text = rule?.Command ?? "";
         row.Children.Add(command);
 
-        var admin = new ComboBox { Width = 70, ItemsSource = TriChoices, SelectedIndex = rule?.Admin == true ? 1 : 0 };
+        var admin = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = TriChoices, SelectedIndex = rule?.Admin == true ? 1 : 0, [Grid.ColumnProperty] = 2 };
         row.Children.Add(admin);
 
-        var keep = new ComboBox { Width = 80, ItemsSource = TriChoices, SelectedIndex = rule?.Keep == true ? 1 : 0 };
+        var keep = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = TriChoices, SelectedIndex = rule?.Keep == true ? 1 : 0, [Grid.ColumnProperty] = 3 };
         row.Children.Add(keep);
 
-        var delete = new Button { Content = "✕", Width = 30, Padding = new Thickness(0, 4, 0, 4), ToolTip = "删除此规则" };
+        var delete = new Button { Content = "✕", Width = 30, [Grid.ColumnProperty] = 4 };
+        ToolTip.SetTip(delete, "删除此规则");
         row.Children.Add(delete);
 
         var entry = (detect, command, admin, keep, delete);
@@ -541,12 +543,9 @@ public partial class SettingsWindow : Window
         ParamPanel.Children.Add(row);
     }
 
-    /// <summary>代码后置创建的动态文字统一走主题资源（DynamicResource 随主题切换）。</summary>
-    private void BindTheme(System.Windows.Controls.TextBlock tb) =>
-        tb.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "TextLabel");
-
     private void CollectOpenTerminalParams(ActionDefinition a)
-    {        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+    {
+        var dict = new Dictionary<string, string>(StringComparer.Ordinal);
 
         if (_otShell?.SelectedIndex == 1) dict["shell"] = "powershell";
         switch (_otDirSource?.SelectedIndex ?? 0)
@@ -574,7 +573,9 @@ public partial class SettingsWindow : Window
         a.Params = dict;
     }
 
-    private void OnNewAction(object sender, RoutedEventArgs e)
+    // ───────────────────────── 动作增删 / 导入导出 ─────────────────────────
+
+    private void OnNewAction(object? sender, RoutedEventArgs e)
     {
         FlushActionEditor();
         var id = UniqueId("action", _actions.Select(a => a.Id));
@@ -584,15 +585,14 @@ public partial class SettingsWindow : Window
         RefreshActionList(_actions.Count - 1);
     }
 
-    private void OnDeleteAction(object sender, RoutedEventArgs e)
+    private async void OnDeleteAction(object? sender, RoutedEventArgs e)
     {
         if (_currentAction is null) return;
         var a = _currentAction;
         var usedBy = _scenes.Where(s => s.Actions.Contains(a.Id)).Select(s => s.Name).ToList();
         var msg = $"删除动作「{a.Name}（{a.Id}）」？" +
                   (usedBy.Count > 0 ? $"\n\n注意：场景 {string.Join("、", usedBy)} 正在引用它，保存时会自动移除引用。" : "");
-        var confirm = MessageBox.Show(this, msg, "Decklet", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (confirm != MessageBoxResult.Yes) return;
+        if (await Dialogs.Show(this, msg, "删除", "取消") != 0) return;
 
         _actionIsNew.Remove(a.Id);
         _deletedActions.Add(a.Id);
@@ -602,7 +602,7 @@ public partial class SettingsWindow : Window
         RefreshActionList(0);
     }
 
-    private void OnExportPack(object sender, RoutedEventArgs e)
+    private async void OnExportPack(object? sender, RoutedEventArgs e)
     {
         FlushActionEditor();
         var selected = ActionList.SelectedItems.Cast<string>()
@@ -615,17 +615,18 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        var dlg = new SaveFileDialog
+        var type = new FilePickerFileType("Decklet 动作包") { Patterns = ["*.decklet.zip"] };
+        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
-            Filter = ActionPack.FileFilter,
-            FileName = "我的动作包" + ActionPack.Extension,
-            OverwritePrompt = true
-        };
-        if (dlg.ShowDialog(this) != true) return;
+            SuggestedFileName = "我的动作包" + ActionPack.Extension,
+            FileTypeChoices = [type],
+        });
+        if (file is null) return;
+        var path = file.Path.LocalPath;
 
         try
         {
-            var fileName = Path.GetFileName(dlg.FileName);
+            var fileName = Path.GetFileName(path);
             var manifest = new ActionPackManifest
             {
                 Name = fileName.EndsWith(ActionPack.Extension, StringComparison.OrdinalIgnoreCase)
@@ -633,68 +634,73 @@ public partial class SettingsWindow : Window
                     : Path.GetFileNameWithoutExtension(fileName),
                 Version = "1.0"
             };
-            var exported = ActionPack.Export(_store, selected.Select(a => a.Id), dlg.FileName, manifest);
+            var exported = ActionPack.Export(_store, selected.Select(a => a.Id), path, manifest);
 
-            var msg = $"已导出 {exported.Count} 个动作：\n{string.Join("、", exported)}\n\n{dlg.FileName}";
+            var msg = $"已导出 {exported.Count} 个动作：\n{string.Join("、", exported)}\n\n{path}";
             if (exported.Count < selected.Count)
                 msg += "\n\n注意：尚未保存的新动作没有磁盘文件，未被导出（请先保存再导出）。";
-            MessageBox.Show(this, msg, "Decklet", MessageBoxButton.OK, MessageBoxImage.Information);
+            await Dialogs.Show(this, msg, "确定");
         }
         catch (Exception ex)
         {
             Log.Error("动作包导出失败", ex);
-            MessageBox.Show(this, $"导出失败：{ex.Message}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            await Dialogs.Show(this, $"导出失败：{ex.Message}", "确定");
         }
     }
 
-    private void OnImportPack(object sender, RoutedEventArgs e)
+    private async void OnImportPack(object? sender, RoutedEventArgs e)
     {
         FlushActionEditor();
-        var dlg = new OpenFileDialog { Filter = ActionPack.FileFilter, CheckFileExists = true };
-        if (dlg.ShowDialog(this) != true) return;
+        var type = new FilePickerFileType("Decklet 动作包") { Patterns = ["*.decklet.zip"] };
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            FileTypeFilter = [type],
+            AllowMultiple = false,
+        });
+        if (files.Count == 0) return;
+        var path = files[0].Path.LocalPath;
 
         PackPreview preview;
         try
         {
-            preview = ActionPack.Preview(_store, dlg.FileName);
+            preview = ActionPack.Preview(_store, path);
         }
         catch (Exception ex)
         {
             Log.Error("动作包预览失败", ex);
-            MessageBox.Show(this, $"导入失败：{ex.Message}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            await Dialogs.Show(this, $"导入失败：{ex.Message}", "确定");
             return;
         }
         if (!preview.Ok)
         {
-            MessageBox.Show(this, $"导入失败：{preview.Error}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            await Dialogs.Show(this, $"导入失败：{preview.Error}", "确定");
             return;
         }
 
         var strategy = PackConflictStrategy.Skip;
         if (preview.Conflicts.Count > 0)
         {
-            var msg = $"包「{preview.Manifest?.Name ?? Path.GetFileName(dlg.FileName)}」含 {preview.ActionIds.Count} 个动作，" +
-                      $"其中 {preview.Conflicts.Count} 个与现有动作 ID 冲突：\n{string.Join("、", preview.Conflicts)}\n\n" +
-                      "是 = 用包内版本覆盖现有动作\n否 = 跳过冲突动作，只导入其余\n取消 = 中止导入";
-            var choice = MessageBox.Show(this, msg, "Decklet", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
-            if (choice == MessageBoxResult.Cancel) return;
-            strategy = choice == MessageBoxResult.Yes ? PackConflictStrategy.Overwrite : PackConflictStrategy.Skip;
+            var msg = $"包「{preview.Manifest?.Name ?? Path.GetFileName(path)}」含 {preview.ActionIds.Count} 个动作，" +
+                      $"其中 {preview.Conflicts.Count} 个与现有动作 ID 冲突：\n{string.Join("、", preview.Conflicts)}\n\n选择处理方式：";
+            var choice = await Dialogs.Show(this, msg, "覆盖", "跳过冲突", "取消");
+            if (choice == 2) return;
+            strategy = choice == 0 ? PackConflictStrategy.Overwrite : PackConflictStrategy.Skip;
         }
 
         PackImportResult result;
         try
         {
-            result = ActionPack.Import(_store, dlg.FileName, strategy);
+            result = ActionPack.Import(_store, path, strategy);
         }
         catch (Exception ex)
         {
             Log.Error("动作包导入失败", ex);
-            MessageBox.Show(this, $"导入失败：{ex.Message}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            await Dialogs.Show(this, $"导入失败：{ex.Message}", "确定");
             return;
         }
         if (!result.Ok)
         {
-            MessageBox.Show(this, $"导入失败：{result.Error}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            await Dialogs.Show(this, $"导入失败：{result.Error}", "确定");
             return;
         }
 
@@ -703,10 +709,10 @@ public partial class SettingsWindow : Window
         {
             var def = ConfigStore.Load<ActionDefinition>(Path.Combine(_store.GetActionDir(id), "action.json"));
             if (def is null) continue;
-            _actions.RemoveAll(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+            _actions.RemoveAll(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
             _actions.Add(def);
         }
-        _actions = _actions.OrderBy(a => a.Id, StringComparer.OrdinalIgnoreCase).ToList();
+        _actions = _actions.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase).ToList();
         RefreshAddCombo();
         RefreshActionList(0);
 
@@ -715,88 +721,67 @@ public partial class SettingsWindow : Window
         if (result.Overwritten.Count > 0) parts.Add($"覆盖 {result.Overwritten.Count} 个：{string.Join("、", result.Overwritten)}");
         if (result.Skipped.Count > 0) parts.Add($"跳过冲突 {result.Skipped.Count} 个：{string.Join("、", result.Skipped)}");
         if (result.Rejected.Count > 0) parts.Add($"被拒 {result.Rejected.Count} 项：\n{string.Join("\n", result.Rejected)}");
-        MessageBox.Show(this, string.Join("\n", parts) + "\n\n导入立即生效（不随保存/取消回滚），加入场景后即可使用。",
-            "Decklet", MessageBoxButton.OK, MessageBoxImage.Information);
+        await Dialogs.Show(this,
+            string.Join("\n", parts) + "\n\n导入立即生效（不随保存/取消回滚），加入场景后即可使用。", "确定");
     }
 
     // ───────────────────────── 通用页 ─────────────────────────
 
-    private void OnHotkeyFocus(object sender, KeyboardFocusChangedEventArgs e) =>
-        HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderInvalid");   // 捕获中高亮提示"正在录制"
-
-    private void OnHotkeyBlur(object sender, KeyboardFocusChangedEventArgs e) =>
-        HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty,
-            HotkeyParser.TryParse(HotkeyBox.Text, out _) ? "BorderValid" : "BorderInvalid");
-
-    private void OnHotkeyKeyDown(object sender, KeyEventArgs e)
+    private void OnHotkeyKeyDown(object? sender, KeyEventArgs e)
     {
         e.Handled = true;
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift
-            or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin or Key.Escape or Key.Tab)
-            return;
+        if (AvaloniaKeyNames.IsModifier(e.Key)) return;
 
-        var name = WpfKeyNames.ToName(key);
+        var name = AvaloniaKeyNames.ToName(e.Key);
         if (name is null) return;
 
-        var mods = Keyboard.Modifiers;
+        var mods = e.KeyModifiers;
         var parts = new List<string>(4);
-        if (mods.HasFlag(ModifierKeys.Control)) parts.Add("Ctrl");
-        if (mods.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
-        if (mods.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");
-        if (mods.HasFlag(ModifierKeys.Windows)) parts.Add("Win");
+        if (mods.HasFlag(KeyModifiers.Control)) parts.Add("Ctrl");
+        if (mods.HasFlag(KeyModifiers.Alt)) parts.Add("Alt");
+        if (mods.HasFlag(KeyModifiers.Shift)) parts.Add("Shift");
+        if (mods.HasFlag(KeyModifiers.Meta)) parts.Add("Win");
         parts.Add(name);
 
         HotkeyBox.Text = string.Join("+", parts);
-        HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderValid");
     }
 
-    // XAML 初始化即会触发 ValueChanged，此时标签尚未创建，必须空值保护
-    private void OnColumnsChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    // XAML 初始化即会触发 ValueChanged，此时命名控件字段尚未赋值，必须判空
+    private void OnColumnsChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
         if (ColumnsVal is not null)
             ColumnsVal.Text = ((int)Math.Round(e.NewValue)).ToString();
     }
 
-    private void OnButtonSizeChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void OnButtonSizeChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
         if (ButtonSizeVal is not null)
             ButtonSizeVal.Text = ((int)Math.Round(e.NewValue)).ToString();
     }
 
-    private void OnOpacityChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    private void OnOpacityChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
         if (OpacityVal is not null)
             OpacityVal.Text = $"{e.NewValue:P0}";
     }
 
-    private void OnOpenDataFolder(object sender, RoutedEventArgs e)
+    private void OnOpenDataFolder(object? sender, RoutedEventArgs e)
     {
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = _store.Root, UseShellExecute = true }); }
         catch (Exception ex) { Log.Error("设置窗口：打开数据文件夹失败", ex); }
     }
 
-    private void OnTabChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_syncing) return;
-        FlushSceneEditor();
-        FlushActionEditor();
-        RefreshAddCombo();
-    }
+    // ───────────────────────── 保存 / 应用 / 取消 ─────────────────────────
 
-    // ───────────────────────── 保存 / 取消 ─────────────────────────
+    private void OnCancel(object? sender, RoutedEventArgs e) => Close();
 
-    private void OnCancel(object sender, RoutedEventArgs e) => Close();
-
-    private static string CurrentExePath => Environment.ProcessPath ?? "";
-
-    private void OnSave(object sender, RoutedEventArgs e)
+    private void OnSave(object? sender, RoutedEventArgs e)
     {
         if (SaveAll()) Close();
     }
 
     /// <summary>应用 = 整体落盘但不关闭窗口，可继续编辑；之后再点"取消"不会回滚已应用的内容。</summary>
-    private void OnApply(object sender, RoutedEventArgs e)
+    private void OnApply(object? sender, RoutedEventArgs e)
     {
         if (SaveAll()) SaveStatusText.Text = "已应用，可继续编辑；取消不再回滚已应用的内容。";
     }
@@ -811,7 +796,6 @@ public partial class SettingsWindow : Window
         if (!HotkeyParser.TryParse(HotkeyBox.Text, out _))
         {
             SaveStatusText.Text = "快捷键格式无效，请重新捕获。";
-            HotkeyBox.SetResourceReference(TextBox.BorderBrushProperty, "BorderInvalid");
             return false;
         }
         var sceneIds = _scenes.Select(s => s.Id).ToList();
@@ -873,12 +857,12 @@ public partial class SettingsWindow : Window
                 var dir = Path.Combine(_store.ActionsDir, dead);
                 if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
             }
-            Decklet.Platform.Autostart.SetEnabled(AutostartBox.IsChecked == true, CurrentExePath);
+            Autostart.SetEnabled(AutostartBox.IsChecked == true, CurrentExePath);
         }
         catch (Exception ex)
         {
             Log.Error("设置保存失败", ex);
-            MessageBox.Show(this, $"保存失败：{ex.Message}", "Decklet", MessageBoxButton.OK, MessageBoxImage.Error);
+            Dialogs.Show(this, $"保存失败：{ex.Message}", "确定");
             return false;
         }
 

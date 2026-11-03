@@ -3,20 +3,23 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <UseWPF>true</UseWPF>
-    <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <RootNamespace>Decklet.App</RootNamespace>
     <AssemblyName>Decklet</AssemblyName>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Product>Decklet 快板</Product>
-    <Description>本地优先、零联网的 Windows 场景化动作面板</Description>
-    <!-- WinForms 分析器不认可 manifest 里的 DPI 声明；实际由 WPF + manifest 生效，压掉该警告 -->
-    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <Description>本地优先、轻量离线的 Windows 场景化动作面板</Description>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.2" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Decklet.Platform\Decklet.Platform.csproj" />

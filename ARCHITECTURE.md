@@ -6,10 +6,12 @@
 
 ```
 ┌─────────────────────────────────────────────┐
-│ Decklet.App (WPF + WinForms托盘, net10.0-win)│  UI：面板窗口、托盘、热键消息、装配
+│ Decklet.App (Avalonia 11 + Fluent主题)        │  UI：面板窗口、设置窗口、
+│                                              │  装配（托盘/热键在 Platform）
 ├─────────────────────────────────────────────┤
 │ Decklet.Platform (net10.0-windows)           │  Win32：前台窗口/UWP、SendInput、
-│                                              │  RegisterHotKey、DPI/定位、动作执行器
+│                                              │  NativeShell(消息窗口+托盘+菜单)、
+│                                              │  DPI/定位、动作执行器
 ├─────────────────────────────────────────────┤
 │ Decklet.Core (net10.0, 纯逻辑可测)           │  配置模型、场景匹配、按键/热键解析、
 │                                              │  JSON 存储、种子数据、日志
@@ -18,7 +20,8 @@
 ```
 
 - Core 不引用任何 Windows API，保证 xunit 可测。
-- App 同时启用 UseWPF + UseWindowsForms（仅用 WinForms 的 NotifyIcon 做托盘），**零外部 NuGet 依赖**。
+- App 为 Avalonia 桌面应用（FluentTheme，跟随系统/深色/浅色三档 = `RequestedThemeVariant`）。
+- 热键/托盘/右键菜单是框架无关的原生实现（Platform `NativeShell`：HWND_MESSAGE 消息窗口 + Shell_NotifyIcon），UI 框架只订阅事件——UI 栈可整体替换而 Platform/Core 不动。
 
 ## 数据流（唤起 → 执行）
 
@@ -40,8 +43,9 @@ WM_HOTKEY → PanelService.Toggle()
 
 ## ADR
 
-- **D1 技术栈**：C#/.NET 10 LTS + WPF。理由：Win32 互操作资料与训练数据最充分；PowerToys/Flow Launcher 同栈可借鉴。发布用单文件自包含。
-- **D2 托盘用 WinForms NotifyIcon**：免去 Hardcodet 包依赖，代价是 App 引用 WinForms（框架内置，无额外体积）。图标运行时 GDI+ 生成，不打包 .ico。
+- **D1 技术栈**：~~C#/.NET 10 LTS + WPF~~ →（2026-11-02 修订，见 D20）C#/.NET 10 LTS + Avalonia。原理由：Win32 互操作资料充分；后因 UI 观感与布局不达预期、WPF-UI 试点失败（D20），换 Avalonia Fluent。
+- **D2 托盘~~用 WinForms NotifyIcon~~** →（2026-11-02 修订）Platform `NativeShell`：HWND_MESSAGE 消息窗口 + Shell_NotifyIcon + CreatePopupMenu，框架无关（托盘菜单、气泡、热键 WM_HOTKEY 都派发到该窗口）。图标 = 纯像素数学生成 32x32 ICO（不依赖渲染栈），写临时文件后 LoadImage 加载（CreateIconFromResource 实测本机返回空句柄）。托盘右键菜单经 UI 派发器调度执行（**不在原生 WndProc 里跑 TrackPopupMenu**，嵌套消息泵会冲击 Avalonia 消息循环）。
+- **D20 Avalonia 迁移（2026-11-02）**：UI 栈 WPF → Avalonia 11 + FluentTheme。动机：WPF 手写控件模板路线观感有上限，WPF-UI 试点仍不达标（导航/滚动条/布局）。迁移面 = App 层五个界面文件 + Program/App 装配；Core/Platform 零改动复用。附带：①热键/托盘抽到 Platform `NativeShell`，与 UI 框架解耦；②修复热键捕获 bug——设置窗口打开期间暂停全局热键（SuspendHotkey/ResumeHotkey），捕获框内按当前组合键不再触发面板；③设置窗口确认框/文件选择器改用 Avalonia StorageProvider + 自制 Dialogs（Avalonia 无 MessageBox）；④D15（WPF/WinForms 类型冲突别名）、D18（手写主题字典）随 WPF 退役失效；面板窗口沿用 D9 屏外先显定位策略，Avalonia 下 Position 为物理像素、×RenderScaling 换算。面板保持深色浮层不随主题。零第三方依赖约定按 D1 修订放宽为"轻量离线"（Avalonia 三个包均为纯本地）。
 - **D3 动作 = 单动作一文件夹，而非"包级 manifest"**（对原计划的修正）：槽位布局属于场景（scenes.json），动作才能跨场景复用；"动作包" = 一组动作文件夹的 zip（v0.2 实现导入导出）。
 - **D4 v0.1 前不用 git**：按用户要求，回退靠 `_snapshots/` 目录快照。v0.1 验收后再 git init。
 - **D5 唤起方式 v0.1 用 RegisterHotKey**（消息驱动，稳定、无全局钩子开销）；鼠标中键拦截（WH_MOUSE_LL 低级钩子）留给 v0.3，那是本项目打磨重心，不与首版纠缠。
@@ -71,8 +75,8 @@ WM_HOTKEY → PanelService.Toggle()
 Decklet\
 ├── Decklet.slnx             # .NET 10 默认解决方案格式
 ├── src\Decklet.Core\        # 纯逻辑
-├── src\Decklet.Platform\    # Win32 互操作
-├── src\Decklet.App\         # WPF 主程序（AssemblyName=Decklet）
+├── src\Decklet.Platform\    # Win32 互操作 + NativeShell(消息窗口/托盘)
+├── src\Decklet.App\         # Avalonia 主程序（AssemblyName=Decklet）
 ├── tests\Decklet.Core.Tests\
-└── _snapshots\              # 阶段快照（v0.1 前的回退手段）
+└── ~~_snapshots\~~           # 已随 git 启用退役（2026-11-02）
 ```

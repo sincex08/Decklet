@@ -1,0 +1,108 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Decklet.App.PanelWindow"
+        Title="Decklet"
+        SystemDecorations="None"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        ShowInTaskbar="False"
+        Topmost="True"
+        CanResize="False"
+        SizeToContent="WidthAndHeight"
+        Opacity="0">
+
+    <Window.Styles>
+        <Style Selector="Button.slot">
+            <Setter Property="Width" Value="80" />
+            <Setter Property="Height" Value="80" />
+            <Setter Property="Margin" Value="3" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="#2A2E38" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}" Padding="6">
+                        <Panel>
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <TextBlock Text="{Binding Icon}" FontSize="23" Foreground="White"
+                                           HorizontalAlignment="Center" Margin="0,2,0,7" />
+                                <TextBlock Text="{Binding Label}" FontSize="11.5" FontWeight="Medium"
+                                           Foreground="#EAEDF5" HorizontalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" MaxWidth="72" />
+                            </StackPanel>
+                            <TextBlock Text="{Binding Number}" FontSize="9.5" Foreground="#97A0B4"
+                                       HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,7,0" />
+                        </Panel>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.slot:pointerover">
+            <Setter Property="Background" Value="#3B4252" />
+            <Setter Property="BorderBrush" Value="#82A4FF" />
+        </Style>
+        <Style Selector="Button.slot:focus">
+            <Setter Property="BorderBrush" Value="#82A4FF" />
+        </Style>
+
+        <Style Selector="Button.picker">
+            <Setter Property="MinWidth" Value="420" />
+            <Setter Property="Margin" Value="3,2" />
+            <Setter Property="Padding" Value="12,7" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Background" Value="#2A2E38" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="Bd" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.picker:pointerover">
+            <Setter Property="Background" Value="#3B4252" />
+            <Setter Property="BorderBrush" Value="#82A4FF" />
+        </Style>
+        <Style Selector="Button.picker:focus">
+            <Setter Property="BorderBrush" Value="#82A4FF" />
+        </Style>
+    </Window.Styles>
+
+    <Border CornerRadius="14" Background="#F01C1F24" BorderBrush="#4A5060"
+            BorderThickness="1" Padding="14,10,14,14">
+        <StackPanel>
+            <Grid Margin="2,0,2,9" ColumnDefinitions="*,Auto">
+                <StackPanel Orientation="Horizontal" Grid.Column="0">
+                    <TextBlock x:Name="SceneNameText" Text="全局" FontSize="13" Foreground="#F2F5FB"
+                               FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <TextBlock x:Name="ProcText" Text="" FontSize="11" Foreground="#9BA3B5"
+                               Margin="8,1.5,0,0" VerticalAlignment="Center" />
+                    <TextBlock x:Name="DirText" Text="" FontSize="10.5" Foreground="#8A93A8"
+                               Margin="8,2,0,0" MaxWidth="340" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock Grid.Column="1" x:Name="HintText" Text="Esc 关闭 · 数字键直选" FontSize="10.5"
+                           Foreground="#828A9C" VerticalAlignment="Center" Margin="12,0,0,0" />
+            </Grid>
+
+            <UniformGrid x:Name="SlotsGrid" Columns="6" />
+
+            <TextBlock x:Name="NoticeText" Text="" FontSize="11" Foreground="#E2B34D"
+                       TextWrapping="Wrap" MaxWidth="440" Margin="2,8,0,2" IsVisible="False" />
+
+            <TextBlock x:Name="EmptyHint" Text="此场景还没有动作 — 在托盘“设置…”里添加，或编辑 scenes.json"
+                       FontSize="11" Foreground="#9AA2B4" Margin="2,10,0,4" IsVisible="False" />
+        </StackPanel>
+    </Border>
+</Window>
