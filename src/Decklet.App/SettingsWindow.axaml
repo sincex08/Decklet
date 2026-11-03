@@ -136,6 +136,8 @@
                                 </Grid>
                                 <CheckBox x:Name="AutostartBox" Content="开机自动启动 Decklet" Margin="0,8,0,0"
                                           ToolTip.Tip="写入注册表当前用户 Run 键（免管理员）；程序移动位置后下次启动自动修正路径" />
+                                <CheckBox x:Name="WatchdogBox" Content="崩溃自恢复（看门狗）" Margin="0,6,0,0"
+                                          ToolTip.Tip="创建 Windows 计划任务，每分钟检查一次：Decklet 不在运行就自动拉起（免管理员）" />
                             </StackPanel>
                         </Border>
                     </StackPanel>

@@ -123,6 +123,7 @@ public partial class SettingsWindow : Window
         ButtonSizeSlider.Value = config.Settings.Panel.ButtonSize;
         OpacitySlider.Value = config.Settings.Panel.Opacity;
         AutostartBox.IsChecked = Autostart.IsEnabled(CurrentExePath);
+        WatchdogBox.IsChecked = Watchdog.IsEnabled();
 
         RefreshSceneList(0);
         RefreshActionList(0);
@@ -858,6 +859,7 @@ public partial class SettingsWindow : Window
                 if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
             }
             Autostart.SetEnabled(AutostartBox.IsChecked == true, CurrentExePath);
+            Watchdog.SetEnabled(WatchdogBox.IsChecked == true, CurrentExePath);
         }
         catch (Exception ex)
         {

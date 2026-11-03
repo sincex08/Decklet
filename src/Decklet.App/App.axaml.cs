@@ -62,7 +62,7 @@ public partial class App : Application
         _shell.TrayActivated += () => Dispatcher.UIThread.Post(() => _panel.Toggle());
         _shell.TrayRightClick += () => Dispatcher.UIThread.Post(_shell.ShowMenu);
         _shell.MenuCommand += OnTrayMenu;
-        _shell.SetMenu("设置…", "显示面板", "打开数据文件夹", "重新加载配置", null, "退出");
+        _shell.SetMenu("设置…", "显示面板", "打开数据文件夹", "重新加载配置", null, "退出", "彻底退出（含看门狗）");
         _shell.SetTray(TrayIconFactory.CreateIco(), "Decklet 快板");
 
         _panel = new PanelService(_store);
@@ -131,6 +131,15 @@ public partial class App : Application
                     Log.Info("托盘触发：配置已重新加载");
                     break;
                 case 5: ShutdownApp(); break;
+                case 6:
+                    // 彻底退出：关掉看门狗再退，否则一分钟内会被计划任务拉回来
+                    if (Watchdog.IsEnabled())
+                    {
+                        Watchdog.SetEnabled(false, Environment.ProcessPath ?? "");
+                        Log.Info("托盘：彻底退出（看门狗已关闭）");
+                    }
+                    ShutdownApp();
+                    break;
             }
         });
     }
