@@ -28,7 +28,7 @@ public static class SeedData
             new Scene
             {
                 Id = "explorer", Name = "资源管理器",
-                Match = new SceneMatch { ProcessNames = ["explorer.exe"] },
+                Match = new SceneMatch { ProcessNames = ["explorer.exe", "pulse.exe"] },
                 Actions = ["explorer-up", "explorer-new-folder", "open-downloads"]
             },
             new Scene

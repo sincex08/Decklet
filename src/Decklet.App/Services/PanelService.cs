@@ -59,17 +59,19 @@ public sealed class PanelService
 
     private int _showGeneration;
 
-    /// <summary>资源管理器前台时异步解析活动标签目录，补显在面板标题栏（面板已先弹出，不阻塞）。</summary>
+    /// <summary>前台是文件管理器（资源管理器/Pulse）时异步解析当前目录，补显在面板标题栏（面板已先弹出，不阻塞）。</summary>
     private void ResolveEffectiveDirectory(ForegroundInfo fg)
     {
         var generation = ++_showGeneration;
-        if (!string.Equals(fg.ProcessName, "explorer", StringComparison.OrdinalIgnoreCase))
-            return;
         var w = _window;
         var hwnd = fg.Hwnd;
+        var processName = fg.ProcessName;
+        if (!string.Equals(processName, "explorer", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(processName, "pulse", StringComparison.OrdinalIgnoreCase))
+            return;
         Task.Run(() =>
         {
-            var dir = ExplorerDirectory.GetForegroundFolder(hwnd);
+            var dir = FolderSource.GetForegroundFolder(hwnd);
             Dispatcher.UIThread.Post(() =>
             {
                 if (generation == _showGeneration && w is { IsVisible: true })

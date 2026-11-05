@@ -92,6 +92,17 @@ public partial class App : Application
                 return true;
             }, IntPtr.Zero);
             Log.Info($"自测 dir：资源管理器窗口数 {found}");
+            // Pulse 适配器自测：找到 Pulse 主窗口直接解析
+            _ = Decklet.Platform.Win32.NativeMethods.EnumWindows((h, _) =>
+            {
+                var proc = Decklet.Platform.FolderSource.GetProcessName(h);
+                if (!string.Equals(proc, "pulse", StringComparison.OrdinalIgnoreCase)) return true;
+                var sb = new System.Text.StringBuilder(256);
+                _ = Decklet.Platform.Win32.NativeMethods.GetWindowText(h, sb, 256);
+                if (sb.Length == 0) return true;   // 跳过隐藏的辅助窗口
+                Log.Info($"自测 dir：Pulse 窗口 {h}（{sb}）→ {Decklet.Platform.FolderSource.GetForegroundFolder(h) ?? "(null)"}");
+                return true;
+            }, IntPtr.Zero);
         }
 
         // 自测钩子：激活一个资源管理器窗口后伪造热键消息，端到端验证面板目录回填

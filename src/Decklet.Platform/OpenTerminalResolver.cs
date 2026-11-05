@@ -40,10 +40,10 @@ public static class OpenTerminalResolver
                 result.Directory = fixedPath;
                 break;
             default:   // explorer
-                result.Directory = ExplorerDirectory.GetForegroundFolder(foregroundHwnd);
+                result.Directory = FolderSource.GetForegroundFolder(foregroundHwnd);
                 if (result.Directory is null)
                 {
-                    result.Error = "无法获取资源管理器当前目录（前台不是资源管理器，或位于此电脑/快速访问等虚拟位置）。";
+                    result.Error = "无法获取当前目录（前台不是资源管理器/Pulse，或位于此电脑/快速访问等虚拟位置）。";
                     return result;
                 }
                 break;
