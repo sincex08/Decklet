@@ -1,0 +1,55 @@
+<!--
+    Light palette for the Decklet settings shell.
+
+    Keys are semantic (PageBackgroundBrush / CardBackgroundBrush / ...) so the same
+    XAML renders correctly under both palettes. Dark.xaml declares exactly the same
+    keys with different colours; ThemeManager swaps the merged dictionary.
+-->
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Surfaces -->
+    <SolidColorBrush x:Key="PageBackgroundBrush"   Color="#FFF4F6F5"/>
+    <SolidColorBrush x:Key="CardBackgroundBrush"   Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="CardStrokeBrush"       Color="#FFE6EAE8"/>
+    <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#FFFAFBFA"/>
+    <SolidColorBrush x:Key="DividerBrush"          Color="#FFEDF0EE"/>
+
+    <!-- Navigation -->
+    <SolidColorBrush x:Key="NavHoverBrush"        Color="#FFEDF0EE"/>
+    <SolidColorBrush x:Key="NavSelectedBrush"     Color="#FFEDEBFE"/>
+    <SolidColorBrush x:Key="RowHoverBrush"        Color="#FFF6F8F7"/>
+
+    <!-- Text -->
+    <SolidColorBrush x:Key="TextPrimaryBrush"   Color="#FF12141A"/>
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#FF6A7280"/>
+    <SolidColorBrush x:Key="TextTertiaryBrush"  Color="#FF98A0AC"/>
+
+    <!-- Accent (matches the blue/violet Decklet icon) -->
+    <SolidColorBrush x:Key="AccentBrush"           Color="#FF5B5BF0"/>
+    <SolidColorBrush x:Key="AccentHoverBrush"      Color="#FF4A4AE0"/>
+    <SolidColorBrush x:Key="AccentSoftBrush"       Color="#FFEDEBFE"/>
+    <SolidColorBrush x:Key="AccentForegroundBrush" Color="#FFFFFFFF"/>
+
+    <!-- Status -->
+    <SolidColorBrush x:Key="DangerBrush"     Color="#FFD93B3B"/>
+    <SolidColorBrush x:Key="DangerSoftBrush" Color="#FFFCEBEB"/>
+    <SolidColorBrush x:Key="SuccessBrush"    Color="#FF14A05A"/>
+    <SolidColorBrush x:Key="SuccessSoftBrush" Color="#FFE7F6EE"/>
+
+    <!-- Inputs -->
+    <SolidColorBrush x:Key="InputBackgroundBrush" Color="#FFF6F8F7"/>
+    <SolidColorBrush x:Key="InputStrokeBrush"     Color="#FFE1E6E4"/>
+    <SolidColorBrush x:Key="TagBackgroundBrush"   Color="#FFF1F3F2"/>
+
+    <!-- Floating action panel -->
+    <SolidColorBrush x:Key="PanelBackgroundBrush" Color="#FFFBFCFC"/>
+    <SolidColorBrush x:Key="PanelBorderBrush"     Color="#FFDDE3E1"/>
+    <SolidColorBrush x:Key="PanelForegroundBrush" Color="#FF12141A"/>
+    <SolidColorBrush x:Key="PanelSubtleBrush"     Color="#FF6A7280"/>
+    <SolidColorBrush x:Key="PanelSlotBrush"       Color="#FFF3F5F4"/>
+    <SolidColorBrush x:Key="PanelSlotHoverBrush"  Color="#FFE8EAFF"/>
+    <CornerRadius x:Key="PanelCornerRadius">14</CornerRadius>
+
+</ResourceDictionary>

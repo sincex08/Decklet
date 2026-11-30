@@ -1,0 +1,90 @@
+using System;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using Decklet.Contracts;
+using Decklet.Contracts.Wpf;
+using Decklet.Core;
+
+namespace Decklet.App;
+
+/// <summary>
+/// A standalone management window for a single plugin. The window is only a shell: the
+/// plugin supplies the entire visual tree through <see cref="IPluginSettingsViewProvider"/>.
+/// Plugins that do not implement the interface get a friendly placeholder.
+/// </summary>
+public sealed partial class PluginSettingsWindow : Window
+{
+    private readonly IDeckletPlugin _plugin;
+
+    public PluginSettingsWindow(string pluginName, IDeckletPlugin plugin, IHostServices hostServices)
+    {
+        _plugin = plugin;
+        Title = $"{pluginName} · 设置";
+
+        InitializeComponent();
+        TitleText.Text = $"{pluginName} · 设置";
+
+        try
+        {
+            if (plugin is IPluginSettingsViewProvider viewProvider)
+            {
+                var view = viewProvider.CreateSettingsView(hostServices);
+                if (view is not null)
+                {
+                    ViewHost.Content = view;
+                    return;
+                }
+            }
+
+            ViewHost.Content = new TextBlock
+            {
+                Text = "该插件没有可配置项。",
+                FontSize = 14,
+                Foreground = System.Windows.Media.Brushes.Gray,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            };
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Plugin '{pluginName}' failed to create its settings view.", ex);
+            ViewHost.Content = new TextBlock
+            {
+                Text = $"插件设置界面加载失败：{ex.Message}",
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = System.Windows.Media.Brushes.OrangeRed,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            };
+        }
+    }
+
+    private void OnTitleBarMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.Left)
+            DragMove();
+    }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        try
+        {
+            var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            const int DwmWindowCornerPreference = 33;
+            const int DwmWindowCornerRound = 2;
+            var preference = DwmWindowCornerRound;
+            DwmSetWindowAttribute(handle, DwmWindowCornerPreference, ref preference, sizeof(int));
+        }
+        catch
+        {
+            // Rounded corners are cosmetic.
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+}

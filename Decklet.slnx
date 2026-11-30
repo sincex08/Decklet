@@ -1,0 +1,22 @@
+<Solution>
+  <Configurations>
+    <Configuration Name="Debug" />
+    <Configuration Name="Release" />
+  </Configurations>
+  <Folder Name="/src/">
+    <Project Path="src/Decklet.Contracts/Decklet.Contracts.csproj" />
+    <Project Path="src/Decklet.Contracts.Wpf/Decklet.Contracts.Wpf.csproj" />
+    <Project Path="src/Decklet.Core/Decklet.Core.csproj" />
+    <Project Path="src/Decklet.Platform/Decklet.Platform.csproj" />
+    <Project Path="src/Decklet.App/Decklet.App.csproj" />
+  </Folder>
+  <Folder Name="/src/Plugins/">
+    <Project Path="src/Plugins/Decklet.Plugins.ViewIp/Decklet.Plugins.ViewIp.csproj" />
+    <Project Path="src/Plugins/Decklet.Plugins.Clock/Decklet.Plugins.Clock.csproj" />
+    <Project Path="src/Plugins/Decklet.Plugins.Clipboard/Decklet.Plugins.Clipboard.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Decklet.Core.Tests/Decklet.Core.Tests.csproj" />
+    <Project Path="tests/Decklet.Platform.Tests/Decklet.Platform.Tests.csproj" />
+  </Folder>
+</Solution>

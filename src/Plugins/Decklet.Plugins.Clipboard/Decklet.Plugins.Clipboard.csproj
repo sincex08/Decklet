@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Decklet.Plugins.Clipboard</RootNamespace>
+    <AssemblyName>Decklet.Plugins.Clipboard</AssemblyName>
+    <Description>查看并复制当前剪贴板文本的 Decklet 插件</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Decklet.Contracts\Decklet.Contracts.csproj" />
+    <ProjectReference Include="..\..\Decklet.Contracts.Wpf\Decklet.Contracts.Wpf.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

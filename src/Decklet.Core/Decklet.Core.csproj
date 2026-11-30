@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Decklet.Core</RootNamespace>
+    <AssemblyName>Decklet.Core</AssemblyName>
+    <Description>Decklet core logic - scene matching, config storage, composite engine</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Decklet.Contracts\Decklet.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>

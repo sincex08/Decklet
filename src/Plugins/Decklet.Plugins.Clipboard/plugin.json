@@ -1,0 +1,10 @@
+{
+  "id": "decklet.clipboard",
+  "name": "剪贴板工具",
+  "version": "1.0.0",
+  "author": "Decklet",
+  "description": "查看并复制当前剪贴板文本",
+  "minHostVersion": "1.0.0",
+  "permissions": ["clipboard.access"],
+  "entry": "Decklet.Plugins.Clipboard.dll"
+}

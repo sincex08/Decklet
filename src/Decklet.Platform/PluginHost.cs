@@ -1,0 +1,1158 @@
+using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Text;
+using System.Text.Json;
+using Decklet.Contracts;
+using Decklet.Core;
+
+namespace Decklet.Platform;
+
+/// <summary>
+/// Information about a successfully loaded plugin.
+/// </summary>
+/// <param name="Id">Stable plugin id from plugin.json.</param>
+/// <param name="Name">Display name.</param>
+/// <param name="Version">Plugin version.</param>
+/// <param name="Author">Optional author.</param>
+/// <param name="Description">Optional description.</param>
+/// <param name="Permissions">Requested permissions.</param>
+/// <param name="AssemblyPath">Full path to the entry assembly on disk.</param>
+/// <param name="IsEnabled">Whether the plugin's actions are currently exposed to the host.</param>
+public sealed record PluginInfo(
+    string Id,
+    string Name,
+    string Version,
+    string? Author,
+    string? Description,
+    string[] Permissions,
+    string AssemblyPath,
+    bool IsEnabled = true);
+
+/// <summary>
+/// Information about a plugin that failed to load.
+/// </summary>
+public sealed record PluginLoadError(
+    string PluginId,
+    string Path,
+    string Error);
+
+/// <summary>
+/// Outcome of an install / uninstall / state operation, together with a message that can be
+/// shown to the user verbatim.
+/// </summary>
+/// <param name="Success">Whether the operation completed.</param>
+/// <param name="PluginId">Id of the plugin that was (or was meant to be) affected; empty when unknown.</param>
+/// <param name="Message">Human-readable, localised explanation shown in the settings UI.</param>
+public sealed record PluginOperationResult(bool Success, string PluginId, string Message);
+
+/// <summary>
+/// Scans <c>pluginsRootDir/*/plugin.json</c>, loads each plugin assembly into
+/// its own collectible <see cref="AssemblyLoadContext"/>, and registers the
+/// action providers it exposes. Every plugin is a folder on disk — there are
+/// no compiled-in built-ins any more.
+/// </summary>
+public sealed class PluginHost : IDisposable
+{
+    private const string EnabledFileName = "enabled.json";
+    private const string SeededMarkerName = ".seeded";
+    private const string PendingDeleteFileName = "pending-delete.json";
+
+    private readonly string _pluginsRootDir;
+    private readonly object _gate = new();
+
+    /// <summary>Collectible load contexts and the weak handle needed to observe their collection.</summary>
+    private readonly List<(AssemblyLoadContext Context, WeakReference Weak)> _contexts = new();
+
+    /// <summary>Every loaded plugin, keyed by id (case-insensitive). Retained even when disabled.</summary>
+    private readonly Dictionary<string, LoadedPlugin> _plugins = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly List<PluginLoadError> _errors = new();
+
+    /// <summary>Providers of enabled plugins only, keyed by <see cref="ActionDescriptor.TypeId"/>.</summary>
+    private readonly Dictionary<string, IActionProvider> _actionProviders = new();
+
+    /// <summary>Ids read from enabled.json; a plugin not listed here is disabled.</summary>
+    private HashSet<string> _enabledIds = new(StringComparer.OrdinalIgnoreCase);
+
+    // Host version = Contracts assembly version
+    private static readonly Version HostVersion =
+        typeof(IDeckletPlugin).Assembly.GetName().Version ?? new Version(0, 0, 0);
+
+    public PluginHost(string pluginsRootDir)
+    {
+        _pluginsRootDir = pluginsRootDir;
+    }
+
+    /// <summary>Folder scanned for plugins.</summary>
+    public string PluginsRootDir => _pluginsRootDir;
+
+    // ── Public surface ──────────────────────────────────────────────────────
+
+    /// <summary>All action providers of enabled plugins, keyed by <see cref="ActionDescriptor.TypeId"/>.</summary>
+    public IReadOnlyDictionary<string, IActionProvider> ActionProviders => _actionProviders;
+
+    /// <summary>Metadata of every successfully loaded plugin (enabled and disabled).</summary>
+    public IReadOnlyList<PluginInfo> LoadedPlugins => _plugins.Values.Select(p => p.Info).ToList();
+
+    /// <summary>Information about plugins that could not be loaded.</summary>
+    public IReadOnlyList<PluginLoadError> LoadErrors => _errors;
+
+    /// <summary>Whether the plugin with this id is currently enabled. Unknown ids are disabled.</summary>
+    public bool IsPluginEnabled(string pluginId)
+        => !string.IsNullOrWhiteSpace(pluginId) && _enabledIds.Contains(pluginId.Trim());
+
+    /// <summary>
+    /// Tries to get the live plugin instance by id. The App casts the returned instance to
+    /// <c>IPluginSettingsViewProvider</c> (Decklet.Contracts.Wpf) to open its settings view.
+    /// Disabled plugins remain available here so their settings can still be managed.
+    /// </summary>
+    public bool TryGetPluginInstance(string pluginId, out IDeckletPlugin instance)
+    {
+        if (!string.IsNullOrWhiteSpace(pluginId) &&
+            _plugins.TryGetValue(pluginId.Trim(), out var loaded))
+        {
+            instance = loaded.Instance;
+            return true;
+        }
+
+        instance = null!;
+        return false;
+    }
+
+    /// <summary>
+    /// Number of action providers contributed by a plugin. Zero for unknown ids. Used by the
+    /// settings window to show a short "N 个动作" badge on each plugin card.
+    /// </summary>
+    public int GetActionCount(string pluginId)
+        => !string.IsNullOrWhiteSpace(pluginId)
+           && _plugins.TryGetValue(pluginId.Trim(), out var loaded)
+            ? loaded.Providers.Count
+            : 0;
+
+    /// <summary>
+    /// Enables or disables a plugin by rewriting <c>plugins/enabled.json</c> atomically, then
+    /// rebuilding the exposed provider set in-place — no assembly reload takes place.
+    /// </summary>
+    public PluginOperationResult SetPluginEnabled(string pluginId, bool enabled)
+    {
+        var id = pluginId?.Trim() ?? "";
+        if (id.Length == 0)
+            return Fail("", "没有指定要设置的插件 id。");
+
+        if (!_plugins.ContainsKey(id))
+            return Fail(id, $"没有找到插件 {id}（可能尚未加载）。");
+
+        try
+        {
+            // Rebuild the id set from the current file so an external edit is not lost.
+            var ids = ReadEnabledIds();
+            if (enabled)
+                ids.Add(id);
+            else
+                ids.RemoveWhere(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+
+            WriteEnabledIdsAtomic(ids);
+            _enabledIds = ids;
+            RebuildActionProviders();
+
+            Log.Info($"Plugin '{id}' {(enabled ? "enabled" : "disabled")}.");
+            return new PluginOperationResult(
+                true, id, enabled ? $"插件 {id} 已启用。" : $"插件 {id} 已禁用。");
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Failed to change enabled state of plugin '{id}'", ex);
+            return Fail(id, $"设置插件状态失败：{ex.Message}");
+        }
+    }
+
+    // ── Discovery & loading ─────────────────────────────────────────────────
+
+    /// <summary>
+    /// Seeds preinstalled plugins, retries any deferred deletions, then scans
+    /// <c>pluginsRootDir/*/plugin.json</c> and loads every plugin found.
+    /// </summary>
+    public void DiscoverAndLoad()
+    {
+        if (!Directory.Exists(_pluginsRootDir))
+        {
+            // Plugins are optional; create the folder so users have an obvious drop location.
+            // Log at INFO so a clean install doesn't look broken.
+            try
+            {
+                Directory.CreateDirectory(_pluginsRootDir);
+                Log.Info($"Created plugins directory: {_pluginsRootDir}");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"Plugins directory not found and could not be created: {_pluginsRootDir} ({ex.Message})");
+                return;
+            }
+        }
+
+        SeedPreinstalledPlugins();
+        RetryPendingDeletes();
+
+        _enabledIds = ReadEnabledIds();
+
+        foreach (var dir in Directory.GetDirectories(_pluginsRootDir))
+        {
+            var manifestPath = Path.Combine(dir, "plugin.json");
+            if (!File.Exists(manifestPath))
+            {
+                // Not a plugin folder — skip silently
+                continue;
+            }
+
+            var pluginDirName = Path.GetFileName(dir);
+            try
+            {
+                LoadPlugin(dir, manifestPath);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Failed to load plugin '{pluginDirName}'", ex);
+                _errors.Add(new PluginLoadError(pluginDirName, dir, ex.Message));
+            }
+        }
+
+        RebuildActionProviders();
+        Log.Info($"Plugin load complete: {_plugins.Count} loaded, {_errors.Count} failed, " +
+                 $"{_actionProviders.Count} actions exposed.");
+    }
+
+    /// <summary>
+    /// Copies plugin folders from <c>&lt;pluginsRootDir&gt;/seed/*</c> into
+    /// <c>&lt;pluginsRootDir&gt;/</c> once, creates enabled.json containing only
+    /// <c>decklet.viewip</c> when it does not exist, and marks the operation with a
+    /// <c>.seeded</c> marker. Existing folders and settings are never overwritten.
+    /// </summary>
+    public void SeedPreinstalledPlugins()
+    {
+        var marker = Path.Combine(_pluginsRootDir, SeededMarkerName);
+        if (File.Exists(marker))
+            return;
+
+        try
+        {
+            Directory.CreateDirectory(_pluginsRootDir);
+
+            // Preinstalled plugins are staged next to the executable by build-plugins.ps1
+            // (<exe dir>/plugins/seed/*), while a portable data folder may carry its own
+            // seed as well. Scan both so a clean install actually seeds the plugins.
+            var seedDirs = new[]
+            {
+                Path.Combine(_pluginsRootDir, "seed"),
+                Path.Combine(AppContext.BaseDirectory, "plugins", "seed"),
+            };
+
+            foreach (var seedDir in seedDirs)
+            {
+                if (!Directory.Exists(seedDir))
+                    continue;
+
+                foreach (var dir in Directory.GetDirectories(seedDir))
+                {
+                    var name = Path.GetFileName(dir);
+                    var target = Path.Combine(_pluginsRootDir, name);
+                    if (Directory.Exists(target))
+                    {
+                        Log.Info($"Seed plugin '{name}' skipped: already installed.");
+                        continue;
+                    }
+
+                    try
+                    {
+                        CopyDirectory(dir, target);
+                        Log.Info($"Seeded plugin '{name}' from {dir} → {target}");
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"Could not seed plugin '{name}': {ex.Message}");
+                        TryDeleteDirectoryRecursive(target, out _);
+                    }
+                }
+            }
+
+            var enabledPath = Path.Combine(_pluginsRootDir, EnabledFileName);
+            if (!File.Exists(enabledPath))
+            {
+                WriteEnabledIdsAtomic(new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "decklet.viewip",
+                });
+                Log.Info($"Created {EnabledFileName} with the preinstalled plugin 'decklet.viewip'.");
+            }
+
+            File.WriteAllText(marker, DateTime.UtcNow.ToString("O"));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Seeding preinstalled plugins failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Locates the plugin assembly inside <paramref name="pluginDir"/>.
+    /// Resolution order: explicit <c>entry</c> in plugin.json, <c>&lt;plugin-id&gt;.dll</c>,
+    /// then any dll that is not a known host assembly or a dependency manifest.
+    /// </summary>
+    private static string ResolveEntryAssembly(string pluginDir, PluginManifest manifest)
+    {
+        if (!string.IsNullOrWhiteSpace(manifest.Entry))
+        {
+            var explicitPath = Path.Combine(pluginDir, manifest.Entry);
+            if (!File.Exists(explicitPath))
+            {
+                throw new FileNotFoundException(
+                    $"plugin.json declares entry '{manifest.Entry}' but it was not found in {pluginDir}.");
+            }
+            return explicitPath;
+        }
+
+        // Convention: <plugin-id>.dll inside the plugin folder
+        var conventional = Path.Combine(pluginDir, $"{manifest.Id}.dll");
+        if (File.Exists(conventional))
+            return conventional;
+
+        // Fallback: the first dll that is neither a host assembly nor a dependency manifest
+        var candidate = Directory.GetFiles(pluginDir, "*.dll")
+            .Where(f => !HostAssemblyNames.Contains(Path.GetFileNameWithoutExtension(f)))
+            .OrderByDescending(f => new FileInfo(f).LastWriteTimeUtc)
+            .FirstOrDefault();
+
+        if (candidate is null)
+            throw new FileNotFoundException($"No entry assembly found in {pluginDir}.");
+
+        Log.Warn($"Plugin '{manifest.Id}': no entry declared in plugin.json, guessed '{Path.GetFileName(candidate)}'.");
+        return candidate;
+    }
+
+    /// <summary>Assemblies that are always provided by the host and never make a valid plugin entry.</summary>
+    private static readonly HashSet<string> HostAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Decklet.Contracts",
+        "Decklet.Contracts.Wpf",
+        "Decklet.Core",
+        "Decklet.Platform",
+        "Decklet",
+    };
+
+    private void LoadPlugin(string pluginDir, string manifestPath)
+    {
+        // ── Parse plugin.json ───────────────────────────────────────────────
+        var json = File.ReadAllText(manifestPath);
+        var manifest = JsonSerializer.Deserialize<PluginManifest>(json, PluginManifest.JsonOptions);
+
+        if (manifest is null || string.IsNullOrWhiteSpace(manifest.Id))
+        {
+            throw new InvalidDataException("plugin.json is missing or has no 'id'.");
+        }
+
+        var meta = manifest.ToMetadata();
+
+        if (_plugins.ContainsKey(meta.Id))
+        {
+            Log.Warn($"Duplicate plugin id '{meta.Id}' found; skipping {pluginDir}.");
+            return;
+        }
+
+        // ── Version check ───────────────────────────────────────────────────
+        if (!string.IsNullOrWhiteSpace(meta.MinHostVersion))
+        {
+            if (Version.TryParse(meta.MinHostVersion, out var minVersion))
+            {
+                if (minVersion > HostVersion)
+                {
+                    throw new InvalidOperationException(
+                        $"Plugin requires host version {minVersion} but host is {HostVersion}.");
+                }
+            }
+            else
+            {
+                Log.Warn($"Plugin '{meta.Id}': unparseable MinHostVersion '{meta.MinHostVersion}'.");
+            }
+        }
+
+        // ── Find entry assembly ─────────────────────────────────────────────
+        var assemblyPath = ResolveEntryAssembly(pluginDir, manifest);
+
+        // ── Create isolated load context ────────────────────────────────────
+        var context = new PluginLoadContext(assemblyPath, $"plugin:{meta.Id}");
+
+        Assembly assembly;
+        try
+        {
+            assembly = context.LoadFromAssemblyPath(assemblyPath);
+        }
+        catch (Exception ex)
+        {
+            AbortContext(context);
+            throw new InvalidOperationException($"Assembly load failed: {ex.Message}", ex);
+        }
+
+        // ── Find IDeckletPlugin implementation ─────────────────────────────
+        Type? pluginType;
+        try
+        {
+            pluginType = assembly.GetTypes()
+                .FirstOrDefault(t =>
+                    typeof(IDeckletPlugin).IsAssignableFrom(t) &&
+                    !t.IsAbstract &&
+                    t.IsClass);
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            AbortContext(context);
+            var loaderErrors = string.Join("; ",
+                ex.LoaderExceptions?.Where(e => e != null).Select(e => e!.Message) ?? Enumerable.Empty<string>());
+            throw new InvalidOperationException(
+                $"Could not enumerate types (loader errors: {loaderErrors})", ex);
+        }
+
+        if (pluginType is null)
+        {
+            AbortContext(context);
+            throw new InvalidOperationException(
+                $"No IDeckletPlugin implementation found in {Path.GetFileName(assemblyPath)}.");
+        }
+
+        // ── Instantiate & initialise ────────────────────────────────────────
+        IDeckletPlugin plugin;
+        try
+        {
+            plugin = (IDeckletPlugin)Activator.CreateInstance(pluginType)!;
+        }
+        catch (Exception ex)
+        {
+            AbortContext(context);
+            throw new InvalidOperationException(
+                $"Could not instantiate {pluginType.FullName}: {ex.Message}", ex);
+        }
+
+        // Providers registered during Initialize are captured per plugin, then filtered
+        // by the enabled set when the public provider registry is rebuilt.
+        var providers = new List<IActionProvider>();
+        var ctx = new PluginContext(meta, this, providers);
+        try
+        {
+            plugin.Initialize(ctx);
+        }
+        catch (Exception ex)
+        {
+            AbortContext(context);
+            plugin = null!;
+            providers.Clear();
+            throw new InvalidOperationException($"Plugin.Initialize threw: {ex.Message}", ex);
+        }
+
+        // ── Record success ──────────────────────────────────────────────────
+        var info = new PluginInfo(
+            meta.Id,
+            meta.Name,
+            meta.Version,
+            meta.Author,
+            meta.Description,
+            meta.Permissions ?? Array.Empty<string>(),
+            assemblyPath,
+            _enabledIds.Contains(meta.Id));
+
+        _plugins[meta.Id] = new LoadedPlugin(info, plugin, providers, context);
+
+        Log.Info($"Plugin loaded: {meta.Id} v{meta.Version} ({Path.GetFileName(assemblyPath)})" +
+                 (info.IsEnabled ? "" : " (disabled)"));
+    }
+
+    // ── Reload ──────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Unloads every plugin context and re-scans the plugins directory.
+    /// Intended for development hot-reload.
+    /// </summary>
+    public void Reload()
+    {
+        Log.Info("Reloading plugins…");
+        UnloadAllAndClear();
+        DiscoverAndLoad();
+    }
+
+    // ── Install / uninstall (settings UI) ───────────────────────────────────
+
+    /// <summary>
+    /// Installs a plugin by copying <paramref name="sourceFolder"/> into a new folder
+    /// under <see cref="PluginsRootDir"/> and reloading every plugin.
+    /// Never throws — failures are reported through <see cref="PluginOperationResult"/>.
+    /// </summary>
+    public PluginOperationResult InstallFromFolder(string sourceFolder)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(sourceFolder))
+                return Fail("", "没有指定要安装的插件文件夹。");
+
+            string source;
+            try
+            {
+                source = Path.GetFullPath(sourceFolder);
+            }
+            catch (Exception ex)
+            {
+                return Fail("", $"插件文件夹路径无效：{ex.Message}");
+            }
+
+            if (!Directory.Exists(source))
+                return Fail("", $"找不到插件文件夹：{sourceFolder}");
+
+            return InstallPreparedDirectory(source, sourceFolder);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Plugin install from folder failed: {sourceFolder}", ex);
+            return Fail("", $"安装失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Installs a plugin from a <c>.zip</c> archive. The manifest may sit either in the
+    /// archive root or inside a single top-level wrapper folder; both layouts are accepted.
+    /// Never throws — failures are reported through <see cref="PluginOperationResult"/>.
+    /// </summary>
+    public PluginOperationResult InstallFromArchive(string archivePath)
+    {
+        string? tempDir = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(archivePath))
+                return Fail("", "没有指定要安装的插件压缩包。");
+
+            string archive;
+            try
+            {
+                archive = Path.GetFullPath(archivePath);
+            }
+            catch (Exception ex)
+            {
+                return Fail("", $"插件压缩包路径无效：{ex.Message}");
+            }
+
+            if (!File.Exists(archive))
+                return Fail("", $"找不到插件压缩包：{archivePath}");
+
+            if (!string.Equals(Path.GetExtension(archive), ".zip", StringComparison.OrdinalIgnoreCase))
+                return Fail("", "只支持 .zip 格式的插件压缩包。");
+
+            tempDir = Path.Combine(
+                Path.GetTempPath(),
+                $"decklet-plugin-{Guid.NewGuid():N}");
+
+            try
+            {
+                ZipFile.ExtractToDirectory(archive, tempDir, overwriteFiles: true);
+            }
+            catch (InvalidDataException ex)
+            {
+                return Fail("", $"压缩包已损坏或不是有效的 .zip 文件：{ex.Message}");
+            }
+
+            var pluginRoot = FindManifestRoot(tempDir);
+            if (pluginRoot is null)
+            {
+                return Fail("", "压缩包里没有 plugin.json（应位于压缩包根目录，或唯一的一级子文件夹里）。");
+            }
+
+            return InstallPreparedDirectory(pluginRoot, archivePath);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Plugin install from archive failed: {archivePath}", ex);
+            return Fail("", $"安装失败：{ex.Message}");
+        }
+        finally
+        {
+            if (tempDir is not null)
+                TryDeleteDirectoryRecursive(tempDir, out _);
+        }
+    }
+
+    /// <summary>
+    /// Unloads a plugin (enabled or disabled), waits for its collectible context to die so
+    /// Windows releases the mapped dll, then removes its folder. If deletion still fails the
+    /// folder is moved to <c>%TEMP%/decklet-pending-delete-&lt;guid&gt;</c> and recorded for a
+    /// retry on the next <see cref="DiscoverAndLoad"/>.
+    /// Never throws.
+    /// </summary>
+    public PluginOperationResult Uninstall(string pluginId)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(pluginId))
+                return Fail("", "没有指定要卸载的插件 id。");
+
+            var id = pluginId.Trim();
+            var pluginDir = FindPluginDirectory(id);
+            if (pluginDir is null)
+                return Fail(id, $"没有找到插件 {id} 的安装目录（可能已被手动删除）。");
+
+            // ── Drop every strong reference, unload the ALC, and wait for collection ──
+            UnloadAllAndClear();
+
+            // Remove the plugin from the persisted enable list so a reinstall starts disabled
+            // only if the user had explicitly disabled it — we keep the setting intentionally.
+
+            if (!TryDeleteDirectoryRecursive(pluginDir, out var deleteError))
+            {
+                // rename works even while a dll is still mapped on Windows
+                if (TryMoveToPendingDelete(pluginDir, out var pendingPath))
+                {
+                    AddPendingDelete(pendingPath);
+                    Log.Warn($"Plugin '{id}' folder moved to pending delete: {pendingPath}");
+                    Reload();
+                    return new PluginOperationResult(
+                        true, id, $"插件 {id} 已卸载（文件将在重启后清理）。");
+                }
+
+                Log.Error($"Failed to delete plugin directory '{pluginDir}' for '{id}': {deleteError}");
+                Reload();
+                return Fail(id, $"删除插件目录失败：{deleteError}");
+            }
+
+            Reload();
+            Log.Info($"Plugin uninstalled: {id} (removed {pluginDir})");
+            return new PluginOperationResult(true, id, $"插件 {id} 已卸载。");
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Plugin uninstall failed: {pluginId}", ex);
+            return Fail(pluginId ?? "", $"卸载失败：{ex.Message}");
+        }
+    }
+
+    // ── Install helpers ─────────────────────────────────────────────────────
+
+    private static PluginOperationResult Fail(string pluginId, string message)
+        => new(false, pluginId, message);
+
+    /// <summary>
+    /// Validates <paramref name="sourceDir"/> as a plugin folder, copies it under
+    /// <see cref="PluginsRootDir"/> and reloads. Shared by both install entry points so the
+    /// folder and archive paths behave identically.
+    /// </summary>
+    private PluginOperationResult InstallPreparedDirectory(string sourceDir, string userVisibleSource)
+    {
+        var manifestPath = Path.Combine(sourceDir, "plugin.json");
+        if (!File.Exists(manifestPath))
+            return Fail("", "这个文件夹里没有 plugin.json，无法识别为 Decklet 插件。");
+
+        PluginManifest manifest;
+        try
+        {
+            manifest = ReadManifest(manifestPath);
+        }
+        catch (Exception ex)
+        {
+            return Fail("", $"plugin.json 无法解析：{ex.Message}");
+        }
+
+        var id = manifest.Id.Trim();
+
+        try
+        {
+            Directory.CreateDirectory(_pluginsRootDir);
+        }
+        catch (Exception ex)
+        {
+            return Fail(id, $"无法创建插件目录 {_pluginsRootDir}：{ex.Message}");
+        }
+
+        var targetDir = Path.Combine(_pluginsRootDir, SafeDirectoryName(id));
+
+        // Never silently overwrite an existing installation.
+        if (Directory.Exists(targetDir))
+            return Fail(id, $"插件 {id} 已安装，请先卸载后再安装。");
+
+        if (_plugins.ContainsKey(id))
+            return Fail(id, $"插件 {id} 已安装，请先卸载后再安装。");
+
+        // Copying a directory into one of its own descendants would recurse forever.
+        var sourceFull = EnsureTrailingSeparator(Path.GetFullPath(sourceDir));
+        var targetFull = Path.GetFullPath(targetDir);
+        if (targetFull.StartsWith(sourceFull, StringComparison.OrdinalIgnoreCase))
+            return Fail(id, "不能从插件根目录（或其上级目录）安装插件，请选择具体的插件文件夹。");
+
+        try
+        {
+            CopyDirectory(sourceDir, targetDir);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Failed to copy plugin '{id}' from '{sourceDir}' to '{targetDir}'", ex);
+            TryDeleteDirectoryRecursive(targetDir, out _);
+            return Fail(id, $"复制插件文件失败：{ex.Message}");
+        }
+
+        Reload();
+
+        var displayName = string.IsNullOrWhiteSpace(manifest.Name) ? id : manifest.Name;
+        Log.Info($"Plugin installed: {id} v{manifest.Version} from {userVisibleSource} → {targetDir}");
+
+        return new PluginOperationResult(true, id, $"插件 {displayName} 安装成功。");
+    }
+
+    /// <summary>Deserialises a manifest and insists on a usable <c>id</c>.</summary>
+    private static PluginManifest ReadManifest(string manifestPath)
+    {
+        var json = File.ReadAllText(manifestPath);
+        var manifest = JsonSerializer.Deserialize<PluginManifest>(json, PluginManifest.JsonOptions);
+
+        if (manifest is null)
+            throw new InvalidDataException("文件内容为空或不是有效的 JSON。");
+
+        if (string.IsNullOrWhiteSpace(manifest.Id))
+            throw new InvalidDataException("缺少必填字段 id。");
+
+        return manifest;
+    }
+
+    /// <summary>
+    /// Finds the folder that actually holds <c>plugin.json</c> inside an extracted archive:
+    /// the root itself, or a single top-level wrapper directory.
+    /// </summary>
+    private static string? FindManifestRoot(string extractedDir)
+    {
+        if (File.Exists(Path.Combine(extractedDir, "plugin.json")))
+            return extractedDir;
+
+        var topLevelDirs = Directory.GetDirectories(extractedDir);
+
+        // A single wrapper folder (the common "zip the folder" layout) — unwrap it.
+        var single = topLevelDirs.FirstOrDefault(d => File.Exists(Path.Combine(d, "plugin.json")));
+        if (single is not null && topLevelDirs.Length == 1)
+            return single;
+
+        // Otherwise accept the only folder that contains a manifest, e.g. __MACOSX noise.
+        if (single is not null)
+            return single;
+
+        return null;
+    }
+
+    /// <summary>Locates the on-disk folder of an installed plugin by its manifest id.</summary>
+    private string? FindPluginDirectory(string pluginId)
+    {
+        if (Directory.Exists(_pluginsRootDir))
+        {
+            foreach (var dir in Directory.GetDirectories(_pluginsRootDir))
+            {
+                var manifestPath = Path.Combine(dir, "plugin.json");
+                if (!File.Exists(manifestPath))
+                    continue;
+
+                try
+                {
+                    var manifest = ReadManifest(manifestPath);
+                    if (string.Equals(manifest.Id.Trim(), pluginId, StringComparison.OrdinalIgnoreCase))
+                        return dir;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"Could not read {manifestPath} while uninstalling '{pluginId}': {ex.Message}");
+                }
+            }
+        }
+
+        // Fallback: a plugin that was loaded but whose manifest is unreadable right now.
+        if (_plugins.TryGetValue(pluginId, out var loaded))
+        {
+            var dir = Path.GetDirectoryName(loaded.Info.AssemblyPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                return dir;
+        }
+
+        return null;
+    }
+
+    // ── Enable state (enabled.json) ─────────────────────────────────────────
+
+    private HashSet<string> ReadEnabledIds()
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var path = Path.Combine(_pluginsRootDir, EnabledFileName);
+        if (!File.Exists(path))
+            return result;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.TryGetProperty("enabled", out var enabled) &&
+                enabled.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in enabled.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                    {
+                        var id = item.GetString();
+                        if (!string.IsNullOrWhiteSpace(id))
+                            result.Add(id.Trim());
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not read {EnabledFileName}: {ex.Message}");
+        }
+
+        return result;
+    }
+
+    private void WriteEnabledIdsAtomic(HashSet<string> ids)
+    {
+        Directory.CreateDirectory(_pluginsRootDir);
+        var path = Path.Combine(_pluginsRootDir, EnabledFileName);
+        var temp = path + ".tmp";
+        var json = JsonSerializer.Serialize(new { enabled = ids.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray() });
+        File.WriteAllText(temp, json, Encoding.UTF8);
+        File.Move(temp, path, overwrite: true);
+    }
+
+    /// <summary>Recomputes the public provider dictionary from enabled plugins only.</summary>
+    private void RebuildActionProviders()
+    {
+        _actionProviders.Clear();
+        foreach (var (id, loaded) in _plugins)
+        {
+            var enabled = _enabledIds.Contains(id);
+            loaded.Info = loaded.Info with { IsEnabled = enabled };
+            if (!enabled)
+                continue;
+
+            foreach (var provider in loaded.Providers)
+            {
+                var typeId = provider.Descriptor.TypeId;
+                if (_actionProviders.TryAdd(typeId, provider))
+                    continue;
+
+                Log.Warn($"Plugin '{id}': duplicate action TypeId '{typeId}' ignored.");
+            }
+        }
+    }
+
+    // ── Deferred deletion of locked folders ─────────────────────────────────
+
+    private void RetryPendingDeletes()
+    {
+        var path = Path.Combine(_pluginsRootDir, PendingDeleteFileName);
+        if (!File.Exists(path))
+            return;
+
+        List<string> pending;
+        try
+        {
+            pending = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(path)) ?? new List<string>();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not read {PendingDeleteFileName}: {ex.Message}");
+            return;
+        }
+
+        var remaining = new List<string>();
+        foreach (var dir in pending)
+        {
+            if (TryDeleteDirectoryRecursive(dir, out var error))
+                Log.Info($"Deleted pending plugin folder: {dir}");
+            else
+            {
+                remaining.Add(dir);
+                Log.Warn($"Pending plugin folder still locked: {dir} ({error})");
+            }
+        }
+
+        if (remaining.Count == 0)
+        {
+            TryDeleteFile(path);
+        }
+        else
+        {
+            try
+            {
+                var temp = path + ".tmp";
+                File.WriteAllText(temp, JsonSerializer.Serialize(remaining), Encoding.UTF8);
+                File.Move(temp, path, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"Could not update {PendingDeleteFileName}: {ex.Message}");
+            }
+        }
+    }
+
+    private void AddPendingDelete(string dir)
+    {
+        var path = Path.Combine(_pluginsRootDir, PendingDeleteFileName);
+        var list = new List<string>();
+        if (File.Exists(path))
+        {
+            try { list = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(path)) ?? list; }
+            catch { /* start fresh on corrupt file */ }
+        }
+
+        if (!list.Contains(dir, StringComparer.OrdinalIgnoreCase))
+            list.Add(dir);
+
+        var temp = path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(list), Encoding.UTF8);
+        File.Move(temp, path, overwrite: true);
+    }
+
+    private static bool TryMoveToPendingDelete(string dir, out string pendingPath)
+    {
+        pendingPath = Path.Combine(
+            Path.GetTempPath(),
+            $"decklet-pending-delete-{Guid.NewGuid():N}");
+        try
+        {
+            Directory.Move(dir, pendingPath);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not move '{dir}' to '{pendingPath}': {ex.Message}");
+            return false;
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try { File.Delete(path); } catch { /* best effort */ }
+    }
+
+    // ── Filesystem helpers ──────────────────────────────────────────────────
+
+    /// <summary>Turns a plugin id into something Windows accepts as a folder name.</summary>
+    private static string SafeDirectoryName(string pluginId)
+    {
+        var invalid = new HashSet<char>(Path.GetInvalidFileNameChars())
+        {
+            ':', '/', '\\', '*', '?', '"', '<', '>', '|',
+        };
+
+        var sb = new StringBuilder(pluginId.Length);
+        foreach (var ch in pluginId)
+            sb.Append(invalid.Contains(ch) ? '-' : ch);
+
+        var name = sb.ToString().Trim().TrimEnd('.', ' ', '\t');
+        return name.Length == 0 ? "plugin" : name;
+    }
+
+    private static string EnsureTrailingSeparator(string path)
+        => path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
+
+    private static void CopyDirectory(string sourceDir, string targetDir)
+    {
+        Directory.CreateDirectory(targetDir);
+
+        foreach (var file in Directory.GetFiles(sourceDir))
+            File.Copy(file, Path.Combine(targetDir, Path.GetFileName(file)), overwrite: true);
+
+        foreach (var dir in Directory.GetDirectories(sourceDir))
+            CopyDirectory(dir, Path.Combine(targetDir, Path.GetFileName(dir)));
+    }
+
+    /// <summary>
+    /// Recursive delete that retries briefly — anti-virus scanners and the GC finalizer
+    /// thread can hold a handle for a few milliseconds right after an unload.
+    /// </summary>
+    private static bool TryDeleteDirectoryRecursive(string dir, out string? error)
+    {
+        error = null;
+        if (!Directory.Exists(dir))
+            return true;
+
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                if (attempt < 4)
+                    Thread.Sleep(25 * (attempt + 1));
+            }
+        }
+
+        Log.Warn($"Could not remove directory '{dir}': {error}");
+        return false;
+    }
+
+    // ── AssemblyLoadContext lifetime ────────────────────────────────────────
+
+    /// <summary>
+    /// Unloads a collectible context after a failed load. The context is local to the
+    /// failed attempt so dropping it plus a GC pass releases its mapped dll handles.
+    /// </summary>
+    private static void AbortContext(PluginLoadContext context)
+    {
+        try { context.Unload(); } catch (Exception ex) { Log.Warn($"Context unload failed: {ex.Message}"); }
+        context = null!;
+        for (var i = 0; i < 10; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Thread.Sleep(25);
+        }
+    }
+
+    /// <summary>
+    /// Drops every strong reference to plugin instances/providers and unloads every
+    /// collectible context, then polls GC (~40 × 25ms) until the contexts are collected.
+    /// Called before deleting a plugin folder so Windows releases the mapped dll handles.
+    /// </summary>
+    private void UnloadAllAndClear()
+    {
+        // Unload contexts from failed loads first (never stored in _plugins).
+        foreach (var ctx in _contexts.Select(c => c.Context))
+        {
+            try { ctx.Unload(); } catch (Exception ex) { Log.Warn($"Context unload failed: {ex.Message}"); }
+        }
+        _contexts.Clear();
+
+        // Call Unload() while strong references still exist, recording only a WeakReference
+        // for each. Then drop EVERY host-owned strong reference (instances, providers,
+        // contexts) before polling GC so the collectible ALCs can actually die.
+        var weaks = new List<WeakReference>(_plugins.Count);
+        foreach (var loaded in _plugins.Values)
+        {
+            var ctx = loaded.Context;
+            weaks.Add(new WeakReference(ctx));
+            try { ctx.Unload(); } catch (Exception ex) { Log.Warn($"Context unload failed: {ex.Message}"); }
+        }
+
+        _plugins.Clear();
+        _actionProviders.Clear();
+        _errors.Clear();
+        _enabledIds = ReadEnabledIds();
+
+        for (var i = 0; i < 40 && weaks.Any(w => w.IsAlive); i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            if (weaks.Any(w => w.IsAlive))
+                Thread.Sleep(25);
+        }
+
+        if (weaks.Any(w => w.IsAlive))
+            Log.Warn("Some plugin load contexts are still alive after GC attempts.");
+    }
+
+    /// <summary>Drops all strong references to loaded plugin instances and providers.</summary>
+    private void ClearLoadedState()
+    {
+        _plugins.Clear();
+        _actionProviders.Clear();
+        _errors.Clear();
+        _enabledIds = ReadEnabledIds();
+    }
+
+    // ── Internal helpers used by PluginContext ──────────────────────────────
+
+    /// <summary>
+    /// Registers a provider into the capturing list of the plugin currently initializing.
+    /// <see cref="PluginContext"/> passes its own list so we never retain a plugin-scoped
+    /// provider in a host-wide dictionary that would outlive the plugin's load context.
+    /// </summary>
+    internal void RegisterActionProvider(
+        IActionProvider provider,
+        string pluginId,
+        List<IActionProvider> capture)
+    {
+        var typeId = provider.Descriptor?.TypeId;
+        if (string.IsNullOrWhiteSpace(typeId))
+        {
+            Log.Warn($"Plugin '{pluginId}': provider has no TypeId; ignored.");
+            return;
+        }
+
+        if (capture.Any(p =>
+                string.Equals(p.Descriptor?.TypeId, typeId, StringComparison.Ordinal)))
+        {
+            Log.Warn($"Plugin '{pluginId}': duplicate action TypeId '{typeId}' ignored.");
+            return;
+        }
+
+        capture.Add(provider);
+    }
+
+    // ── IDisposable ─────────────────────────────────────────────────────────
+
+    public void Dispose()
+    {
+        UnloadAllAndClear();
+    }
+
+    // ── Plugin state & load context ─────────────────────────────────────────
+
+    private sealed class LoadedPlugin
+    {
+        internal LoadedPlugin(
+            PluginInfo info,
+            IDeckletPlugin instance,
+            IReadOnlyList<IActionProvider> providers,
+            PluginLoadContext context)
+        {
+            Info = info;
+            Instance = instance;
+            Providers = providers;
+            Context = context;
+        }
+
+        internal PluginInfo Info;
+        internal readonly IDeckletPlugin Instance;
+        internal readonly IReadOnlyList<IActionProvider> Providers;
+        internal readonly PluginLoadContext Context;
+    }
+
+    private sealed class PluginLoadContext : AssemblyLoadContext
+    {
+        private readonly AssemblyDependencyResolver _resolver;
+
+        internal PluginLoadContext(string pluginAssemblyPath, string contextName)
+            : base(contextName, isCollectible: true)
+        {
+            _resolver = new AssemblyDependencyResolver(pluginAssemblyPath);
+        }
+
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            // Contract assemblies must be shared with the host so plugin implementations
+            // of IPluginSettingsViewProvider are castable by the App.
+            if (assemblyName.Name is "Decklet.Contracts" or
+                                     "Decklet.Contracts.Wpf" or
+                                     "Decklet.Core")
+            {
+                return null; // fall back to default context
+            }
+
+            var path = _resolver.ResolveAssemblyToPath(assemblyName);
+            if (path != null)
+                return LoadFromAssemblyPath(path);
+
+            return null;
+        }
+
+        protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
+        {
+            var path = _resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
+            if (path != null)
+                return LoadUnmanagedDllFromPath(path);
+
+            return IntPtr.Zero;
+        }
+    }
+}

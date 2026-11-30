@@ -1,0 +1,29 @@
+# Build outputs
+bin/
+obj/
+out/
+publish/
+
+# Publish artifacts (regenerate with build-exe.ps1 / build-plugins.ps1)
+publish-framework-dependent/
+plugins-dist/
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+*.userprefs
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Logs
+logs/
+*.log
+
+# Temporary
+*.tmp
+*.temp
+nohup.out

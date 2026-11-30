@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Decklet.Contracts</RootNamespace>
+    <AssemblyName>Decklet.Contracts</AssemblyName>
+    <Description>Decklet plugin contracts - the only assembly plugins should reference</Description>
+
+    <!-- NuGet packaging metadata (for local SDK distribution) -->
+    <PackageId>Decklet.Contracts</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>Decklet</Authors>
+    <PackageDescription>Decklet plugin SDK contracts. Reference this package to write Decklet plugins.</PackageDescription>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Produce a single .nupkg via `dotnet pack`. No source/NuGet push needed. -->
+    <IncludeBuildOutput>true</IncludeBuildOutput>
+  </PropertyGroup>
+
+</Project>

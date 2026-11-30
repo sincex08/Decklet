@@ -1,0 +1,562 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using Decklet.App.Services;
+using Decklet.App.Theming;
+using Decklet.App.ViewModels;
+using Decklet.Contracts;
+using Decklet.Core;
+using Decklet.Platform;
+using Microsoft.Win32;
+
+using Button = System.Windows.Controls.Button;
+using CheckBox = System.Windows.Controls.CheckBox;
+using RadioButton = System.Windows.Controls.RadioButton;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using MessageBox = System.Windows.MessageBox;
+using OpenFileDialog = Microsoft.Win32.OpenFileDialog;
+
+namespace Decklet.App;
+
+/// <summary>
+/// The v2 settings dialog has exactly two pages: 通用设置 and 插件管理.
+/// There are no scene/action pages — plugins contribute panel buttons directly.
+/// </summary>
+public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
+{
+    private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunValueName = "Decklet";
+
+    private readonly PanelService _panelService;
+    private readonly ConfigStore _configStore;
+    private Settings _settings;
+    private bool _suppressEvents;
+
+    public SettingsWindow(PanelService panelService)
+    {
+        _panelService = panelService;
+        _configStore = panelService.ConfigStore;
+
+        var src = panelService.CurrentConfig;
+        _settings = new Settings
+        {
+            Hotkey = src.Hotkey,
+            Theme = src.Theme,
+            StartWithWindows = src.StartWithWindows,
+            WatchdogEnabled = src.WatchdogEnabled,
+            Panel = new PanelSettings
+            {
+                Columns = src.Panel.Columns,
+                ButtonSize = src.Panel.ButtonSize,
+                Opacity = src.Panel.Opacity,
+            },
+        };
+
+        DataContext = this;
+        InitializeComponent();
+        InitializeUi();
+    }
+
+    /// <summary>
+    /// Round the window corners through DWM instead of <c>AllowsTransparency</c>: a layered
+    /// window would be invisible to UI Automation and to screen readers.
+    /// </summary>
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        try
+        {
+            var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            const int DwmWindowCornerPreference = 33;
+            const int DwmWindowCornerRound = 2;
+            var preference = DwmWindowCornerRound;
+            DwmSetWindowAttribute(handle, DwmWindowCornerPreference, ref preference, sizeof(int));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"SettingsWindow: could not apply rounded corners ({ex.Message}).");
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    // ── Collections bound in XAML ─────────────────────────────────────────────
+
+    public ObservableCollection<PluginItemVm> PluginItems { get; } = new();
+    public ObservableCollection<PluginErrorItemVm> PluginErrors { get; } = new();
+
+    public bool HasPluginErrors => PluginErrors.Count > 0;
+    public bool HasNoPlugins => PluginItems.Count == 0;
+
+    private string _statusText = "就绪";
+    public string StatusText
+    {
+        get => _statusText;
+        set { _statusText = value; OnPropertyChanged(); }
+    }
+
+    private string _hotkeyText = string.Empty;
+    public string HotkeyText
+    {
+        get => _hotkeyText;
+        set { _hotkeyText = value; OnPropertyChanged(); }
+    }
+
+    public double PanelColumns
+    {
+        get => Math.Round(ColumnsSlider.Value);
+        set
+        {
+            ColumnsSlider.Value = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PanelColumnsText));
+        }
+    }
+
+    public string PanelColumnsText => ((int)Math.Round(PanelColumns)).ToString();
+
+    public double PanelButtonSize
+    {
+        get => Math.Round(ButtonSizeSlider.Value);
+        set
+        {
+            ButtonSizeSlider.Value = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PanelButtonSizeText));
+        }
+    }
+
+    public string PanelButtonSizeText => ((int)Math.Round(PanelButtonSize)).ToString();
+
+    public double PanelOpacity
+    {
+        get => Math.Round(OpacitySlider.Value, 2);
+        set
+        {
+            OpacitySlider.Value = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PanelOpacityText));
+        }
+    }
+
+    public string PanelOpacityText => PanelOpacity.ToString("P0");
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnPropertyChanged([CallerMemberName] string? name = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+    // ── Load / init ───────────────────────────────────────────────────────────
+
+    private void InitializeUi()
+    {
+        _suppressEvents = true;
+
+        HotkeyTextBox.Text = _settings.Hotkey;
+        HotkeyText = _settings.Hotkey;
+        ColumnsSlider.Value = _settings.Panel.Columns;
+        ButtonSizeSlider.Value = _settings.Panel.ButtonSize;
+        OpacitySlider.Value = _settings.Panel.Opacity;
+        ThemeComboBox.SelectedIndex = _settings.Theme switch
+        {
+            AppTheme.Light => 1,
+            AppTheme.Dark => 2,
+            _ => 0,
+        };
+        AutostartToggle.IsChecked = IsAutostartRegistered();
+        WatchdogToggle.IsChecked = _settings.WatchdogEnabled;
+
+        ColumnsSlider.ValueChanged += OnSliderValueChanged;
+        ButtonSizeSlider.ValueChanged += OnSliderValueChanged;
+        OpacitySlider.ValueChanged += OnSliderValueChanged;
+
+        VersionText.Text = $"v{typeof(SettingsWindow).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"}";
+        PluginsPathText.Text = _panelService.PluginsRootDir;
+        RefreshPlugins();
+
+        _suppressEvents = false;
+        ShowPanel("General");
+    }
+
+    // ── Navigation ────────────────────────────────────────────────────────────
+
+    private void OnNavChecked(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton rb && rb.Tag is string tag)
+            ShowPanel(tag);
+    }
+
+    private void ShowPanel(string tag)
+    {
+        // Checked fires while XAML is still being parsed (NavGeneral has
+        // IsChecked="True"), so the panel fields may not be assigned yet.
+        if (GeneralPanel is null || PluginsPanel is null)
+            return;
+
+        GeneralPanel.Visibility = tag == "General" ? Visibility.Visible : Visibility.Collapsed;
+        PluginsPanel.Visibility = tag == "Plugins" ? Visibility.Visible : Visibility.Collapsed;
+
+        if (tag == "Plugins")
+            RefreshPlugins();
+    }
+
+    // ── Window chrome ─────────────────────────────────────────────────────────
+
+    private void OnTitleBarMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton == MouseButton.Left)
+            DragMove();
+    }
+
+    private void OnMinimizeClick(object sender, RoutedEventArgs e)
+        => WindowState = WindowState.Minimized;
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    // ── General page ──────────────────────────────────────────────────────────
+
+    private void OnSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        OnPropertyChanged(nameof(PanelColumnsText));
+        OnPropertyChanged(nameof(PanelButtonSizeText));
+        OnPropertyChanged(nameof(PanelOpacityText));
+    }
+
+    private void OnHotkeyKeyDown(object sender, KeyEventArgs e)
+    {
+        var modifiers = new List<string>();
+        if (Keyboard.IsKeyDown(Key.LeftCtrl) || Keyboard.IsKeyDown(Key.RightCtrl))
+            modifiers.Add("Ctrl");
+        if (Keyboard.IsKeyDown(Key.LeftAlt) || Keyboard.IsKeyDown(Key.RightAlt))
+            modifiers.Add("Alt");
+        if (Keyboard.IsKeyDown(Key.LeftShift) || Keyboard.IsKeyDown(Key.RightShift))
+            modifiers.Add("Shift");
+        if (Keyboard.IsKeyDown(Key.LWin) || Keyboard.IsKeyDown(Key.RWin))
+            modifiers.Add("Win");
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        var keyName = key switch
+        {
+            Key.Space => "Space",
+            Key.OemSemicolon => ";",
+            Key.OemComma => ",",
+            Key.OemPeriod => ".",
+            Key.OemQuestion => "/",
+            Key.OemOpenBrackets => "[",
+            Key.OemCloseBrackets => "]",
+            Key.OemBackslash => "\\",
+            Key.OemMinus => "-",
+            Key.OemPlus => "=",
+            Key.OemTilde => "`",
+            Key.Return => "Enter",
+            Key.Escape => "Esc",
+            Key.Prior => "PgUp",
+            Key.Next => "PgDn",
+            _ => key.ToString(),
+        };
+
+        modifiers.Add(keyName);
+        var hotkey = string.Join("+", modifiers);
+        HotkeyTextBox.Text = hotkey;
+        HotkeyText = hotkey;
+        e.Handled = true;
+    }
+
+    private void OnThemeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+
+        var theme = ThemeComboBox.SelectedIndex switch
+        {
+            1 => AppTheme.Light,
+            2 => AppTheme.Dark,
+            _ => AppTheme.System,
+        };
+
+        _settings.Theme = theme;
+        ThemeManager.Apply(theme);
+        StatusText = theme switch
+        {
+            AppTheme.Light => "主题：浅色",
+            AppTheme.Dark => "主题：深色",
+            _ => "主题：跟随系统",
+        };
+    }
+
+    private void OnAutostartToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+
+        var enable = AutostartToggle.IsChecked == true;
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
+            if (key is null)
+            {
+                StatusText = "无法写入开机启动项（注册表不可用）";
+                return;
+            }
+
+            if (enable)
+            {
+                var exe = Environment.ProcessPath;
+                if (string.IsNullOrEmpty(exe))
+                {
+                    StatusText = "无法获取程序路径，开机启动未设置";
+                    return;
+                }
+                key.SetValue(RunValueName, $"\"{exe}\"");
+                StatusText = "已设置开机启动";
+            }
+            else
+            {
+                key.DeleteValue(RunValueName, throwOnMissingValue: false);
+                StatusText = "已取消开机启动";
+            }
+
+            _settings.StartWithWindows = enable;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Autostart toggle failed.", ex);
+            StatusText = $"开机启动设置失败：{ex.Message}";
+        }
+    }
+
+    private void OnWatchdogToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        _settings.WatchdogEnabled = WatchdogToggle.IsChecked == true;
+        StatusText = _settings.WatchdogEnabled ? "已启用看门狗" : "已关闭看门狗";
+    }
+
+    private static bool IsAutostartRegistered()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
+            return key?.GetValue(RunValueName) is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // ── Plugins page ──────────────────────────────────────────────────────────
+
+    private void RefreshPlugins()
+    {
+        PluginItems.Clear();
+        foreach (var info in _panelService.LoadedPlugins.OrderBy(p => p.Id, StringComparer.Ordinal))
+        {
+            PluginItems.Add(new PluginItemVm(
+                info,
+                _panelService.IsPluginEnabled(info.Id),
+                _panelService.GetPluginActionCount(info.Id)));
+        }
+
+        PluginErrors.Clear();
+        foreach (var error in _panelService.PluginLoadErrors)
+            PluginErrors.Add(new PluginErrorItemVm(error));
+
+        OnPropertyChanged(nameof(HasPluginErrors));
+        OnPropertyChanged(nameof(HasNoPlugins));
+
+        if (PluginsPathText is not null)
+            PluginsPathText.Text = _panelService.PluginsRootDir;
+    }
+
+    private void OnPluginEnabledToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        if (sender is not CheckBox { Tag: string pluginId }) return;
+
+        var enable = sender is CheckBox cb && cb.IsChecked == true;
+        var result = _panelService.SetPluginEnabled(pluginId, enable);
+        StatusText = result.Message;
+        if (!result.Success)
+        {
+            MessageBox.Show(this, result.Message, "操作失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            RefreshPlugins(); // revert the toggle visual
+        }
+    }
+
+    private void OnPluginCardClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.Handled || e.ChangedButton != MouseButton.Left) return;
+
+        // Ignore clicks originating from the enable toggle or the uninstall button — their
+        // MouseLeftButtonDown bubbles up to the card and would otherwise open the settings view.
+        var source = e.OriginalSource as System.Windows.DependencyObject;
+        while (source is not null && !ReferenceEquals(source, sender))
+        {
+            if (source is CheckBox || source is Button)
+                return;
+            source = System.Windows.Media.VisualTreeHelper.GetParent(source);
+        }
+
+        if (sender is not Border { Tag: string pluginId }) return;
+
+        if (!_panelService.TryGetPluginInstance(pluginId, out var plugin))
+        {
+            StatusText = $"无法打开插件 {pluginId} 的设置。";
+            return;
+        }
+
+        var name = LoadedPluginName(pluginId);
+        try
+        {
+            var window = new PluginSettingsWindow(name, plugin, _panelService.HostServices);
+            window.Owner = this;
+            window.ShowDialog();
+            RefreshPlugins();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Failed to open settings for plugin '{pluginId}'.", ex);
+            MessageBox.Show(this, $"打开插件设置失败：{ex.Message}", "Decklet",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private string LoadedPluginName(string pluginId)
+        => _panelService.LoadedPlugins.FirstOrDefault(p => p.Id == pluginId)?.Name ?? pluginId;
+
+    private void OnInstallPluginClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择插件压缩包",
+            Filter = "Decklet 插件 (*.zip)|*.zip|所有文件 (*.*)|*.*",
+            CheckFileExists = true,
+        };
+
+        if (dialog.ShowDialog(this) != true) return;
+
+        var result = _panelService.InstallPluginFromArchive(dialog.FileName);
+        RefreshPlugins();
+        StatusText = result.Message;
+
+        if (!result.Success)
+            MessageBox.Show(this, result.Message, "安装失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    private void OnUninstallPluginClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string pluginId }) return;
+
+        var confirm = MessageBox.Show(
+            this,
+            $"确定要卸载插件 {pluginId} 吗？\n\n插件目录会被删除，相关按钮将无法使用。",
+            "卸载插件",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Warning);
+
+        if (confirm != MessageBoxResult.OK) return;
+
+        var result = _panelService.UninstallPlugin(pluginId);
+        RefreshPlugins();
+        StatusText = result.Message;
+
+        if (!result.Success)
+            MessageBox.Show(this, result.Message, "卸载失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    private void OnOpenPluginsFolderClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(_panelService.PluginsRootDir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = _panelService.PluginsRootDir,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Failed to open plugins folder.", ex);
+            StatusText = $"打开目录失败：{ex.Message}";
+        }
+    }
+
+    // ── Save / Cancel / Apply ─────────────────────────────────────────────────
+
+    private void OnSaveClick(object sender, RoutedEventArgs e)
+    {
+        if (ApplyChanges())
+            Close();
+    }
+
+    private void OnApplyClick(object sender, RoutedEventArgs e)
+    {
+        if (ApplyChanges())
+            StatusText = "已保存";
+    }
+
+    private void OnCancelClick(object sender, RoutedEventArgs e)
+    {
+        // The theme was applied live; put back whatever is on disk so Cancel really cancels.
+        ThemeManager.Apply(_panelService.CurrentConfig.Theme);
+        Close();
+    }
+
+    private bool ApplyChanges()
+    {
+        try
+        {
+            _settings.Hotkey = HotkeyText;
+            _settings.Panel.Columns = (int)Math.Round(PanelColumns);
+            _settings.Panel.ButtonSize = (int)Math.Round(PanelButtonSize);
+            _settings.Panel.Opacity = PanelOpacity;
+            _settings.Theme = ThemeComboBox.SelectedIndex switch
+            {
+                1 => AppTheme.Light,
+                2 => AppTheme.Dark,
+                _ => AppTheme.System,
+            };
+
+            _configStore.SaveSettings(_settings);
+            _panelService.Reload();
+            _panelService.NotifyHotkeyChanged(_settings.Hotkey);
+
+            Log.Info("Settings saved.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Failed to save settings.", ex);
+            MessageBox.Show(this, $"保存失败：{ex.Message}", "Decklet",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+    }
+}
+
+/// <summary>
+/// Renders <see cref="Visibility.Visible"/> when the bound bool is <c>false</c>.
+/// </summary>
+public sealed class InverseBoolToVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, System.Globalization.CultureInfo culture)
+        => value is true ? Visibility.Collapsed : Visibility.Visible;
+
+    public object ConvertBack(object value, Type targetType, object parameter, System.Globalization.CultureInfo culture)
+        => value is Visibility v && v != Visibility.Visible;
+}

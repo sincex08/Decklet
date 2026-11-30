@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Decklet.Plugins.Clock</RootNamespace>
+    <AssemblyName>Decklet.Plugins.Clock</AssemblyName>
+    <Description>把当前时间复制到剪贴板的 Decklet 插件</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Decklet.Contracts\Decklet.Contracts.csproj" />
+    <ProjectReference Include="..\..\Decklet.Contracts.Wpf\Decklet.Contracts.Wpf.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
