@@ -32,8 +32,6 @@ public class SettingsStoreTests : IDisposable
         {
             Hotkey = "Ctrl+Alt+Delete",
             Theme = AppTheme.Dark,
-            StartWithWindows = true,
-            WatchdogEnabled = true,
             Panel = new PanelSettings { Columns = 7, ButtonSize = 64, Opacity = 0.8 }
         };
 
@@ -42,8 +40,6 @@ public class SettingsStoreTests : IDisposable
 
         Assert.Equal("Ctrl+Alt+Delete", loaded.Hotkey);
         Assert.Equal(AppTheme.Dark, loaded.Theme);
-        Assert.True(loaded.StartWithWindows);
-        Assert.True(loaded.WatchdogEnabled);
         Assert.Equal(7, loaded.Panel.Columns);
         Assert.Equal(64, loaded.Panel.ButtonSize);
         Assert.Equal(0.8, loaded.Panel.Opacity);

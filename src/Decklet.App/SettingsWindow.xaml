@@ -187,17 +187,12 @@
                             <!-- Startup -->
                             <Border Style="{StaticResource Card}" Margin="0,0,0,14">
                                 <StackPanel>
-                                    <TextBlock Text="启动与稳定性" Style="{StaticResource FieldLabel}"
+                                    <TextBlock Text="启动" Style="{StaticResource FieldLabel}"
                                                Margin="0,0,0,12"/>
                                     <CheckBox x:Name="AutostartToggle" Style="{StaticResource Switch}"
                                               Content="开机自启动" Checked="OnAutostartToggled"
-                                              Unchecked="OnAutostartToggled" Margin="0,0,0,10"/>
+                                              Unchecked="OnAutostartToggled"/>
                                     <TextBlock Text="登录 Windows 后自动在托盘中运行 Decklet。"
-                                               Style="{StaticResource FieldHint}" Margin="50,0,0,12"/>
-                                    <CheckBox x:Name="WatchdogToggle" Style="{StaticResource Switch}"
-                                              Content="启用看门狗（崩溃后自动重启）"
-                                              Checked="OnWatchdogToggled" Unchecked="OnWatchdogToggled"/>
-                                    <TextBlock Text="进程意外退出时由计划任务在 1 分钟内重新拉起。"
                                                Style="{StaticResource FieldHint}" Margin="50,0,0,0"/>
                                 </StackPanel>
                             </Border>

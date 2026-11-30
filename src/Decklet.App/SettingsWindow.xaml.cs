@@ -38,6 +38,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     private readonly ConfigStore _configStore;
     private Settings _settings;
     private bool _suppressEvents;
+    private bool? _pendingAutostart;
 
     public SettingsWindow(PanelService panelService)
     {
@@ -49,8 +50,6 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         {
             Hotkey = src.Hotkey,
             Theme = src.Theme,
-            StartWithWindows = src.StartWithWindows,
-            WatchdogEnabled = src.WatchdogEnabled,
             Panel = new PanelSettings
             {
                 Columns = src.Panel.Columns,
@@ -171,8 +170,8 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             AppTheme.Dark => 2,
             _ => 0,
         };
-        AutostartToggle.IsChecked = IsAutostartRegistered();
-        WatchdogToggle.IsChecked = _settings.WatchdogEnabled;
+        _pendingAutostart = IsAutostartRegistered();
+        AutostartToggle.IsChecked = _pendingAutostart;
 
         ColumnsSlider.ValueChanged += OnSliderValueChanged;
         ButtonSizeSlider.ValueChanged += OnSliderValueChanged;
@@ -302,60 +301,63 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     {
         if (_suppressEvents) return;
 
-        var enable = AutostartToggle.IsChecked == true;
-        try
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
-            if (key is null)
-            {
-                StatusText = "无法写入开机启动项（注册表不可用）";
-                return;
-            }
-
-            if (enable)
-            {
-                var exe = Environment.ProcessPath;
-                if (string.IsNullOrEmpty(exe))
-                {
-                    StatusText = "无法获取程序路径，开机启动未设置";
-                    return;
-                }
-                key.SetValue(RunValueName, $"\"{exe}\"");
-                StatusText = "已设置开机启动";
-            }
-            else
-            {
-                key.DeleteValue(RunValueName, throwOnMissingValue: false);
-                StatusText = "已取消开机启动";
-            }
-
-            _settings.StartWithWindows = enable;
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Autostart toggle failed.", ex);
-            StatusText = $"开机启动设置失败：{ex.Message}";
-        }
+        // Only stage the change here. The registry is the single source of truth and is
+        // written in ApplyChanges, so that Cancel really cancels and Apply can report failure.
+        _pendingAutostart = AutostartToggle.IsChecked == true;
+        StatusText = _pendingAutostart == true ? "将在应用后启用开机启动" : "将在应用后取消开机启动";
     }
 
-    private void OnWatchdogToggled(object sender, RoutedEventArgs e)
-    {
-        if (_suppressEvents) return;
-        _settings.WatchdogEnabled = WatchdogToggle.IsChecked == true;
-        StatusText = _settings.WatchdogEnabled ? "已启用看门狗" : "已关闭看门狗";
-    }
-
+    /// <summary>
+    /// The Run key is the only source of truth for autostart. A value counts as "enabled"
+    /// only when it points at this executable, so a stale entry from an old install is not
+    /// misreported as active.
+    /// </summary>
     private static bool IsAutostartRegistered()
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
-            return key?.GetValue(RunValueName) is not null;
+            if (key?.GetValue(RunValueName) is not string command)
+                return false;
+
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe))
+                return false;
+
+            var expected = $"\"{exe}\"";
+            return string.Equals(command.Trim(), expected, StringComparison.OrdinalIgnoreCase);
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>Write the staged autostart choice to the registry. Call from ApplyChanges only.</summary>
+    private void ApplyAutostart()
+    {
+        if (_pendingAutostart is null)
+            return;
+
+        var enable = _pendingAutostart.Value;
+        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: true);
+        if (key is null)
+            throw new InvalidOperationException("无法打开开机启动注册表项（权限不足或被策略禁用）。");
+
+        if (enable)
+        {
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe))
+                throw new InvalidOperationException("无法获取程序路径，开机启动未设置。");
+            key.SetValue(RunValueName, $"\"{exe}\"");
+        }
+        else
+        {
+            key.DeleteValue(RunValueName, throwOnMissingValue: false);
+        }
+
+        // Keep the checkbox and the staged value in sync with what is now on disk.
+        _pendingAutostart = enable;
     }
 
     // ── Plugins page ──────────────────────────────────────────────────────────
@@ -533,6 +535,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             };
 
             _configStore.SaveSettings(_settings);
+            ApplyAutostart();
             _panelService.Reload();
             _panelService.NotifyHotkeyChanged(_settings.Hotkey);
 

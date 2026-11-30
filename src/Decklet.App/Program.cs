@@ -1,16 +1,11 @@
 using System;
 using System.Threading;
 using Decklet.Core;
-using Decklet.Platform;
 
 namespace Decklet.App;
 
 /// <summary>
-/// Process entry point. Handles three launch modes:
-///   1. <c>--watchdog-check</c> 鈥?invoked by the scheduled watchdog task; restarts the
-///      app if no other instance owns the single-instance mutex.
-///   2. Normal 鈥?acquires the single-instance mutex, then hands off to the WPF
-///      <see cref="App"/> which runs the message loop.
+/// Process entry point. Acquires the single-instance mutex and hands off to the WPF <see cref="App"/>.
 /// </summary>
 internal static class Program
 {
@@ -38,20 +33,11 @@ internal static class Program
         var dataDir = DataPaths.Resolve();
         Log.Init(dataDir);
 
-        // Watchdog check mode: if another instance owns the mutex, exit quietly;
-        // otherwise start a new instance silently.
-        if (args is not null && args.Length > 0 &&
-            string.Equals(args[0], "--watchdog-check", StringComparison.OrdinalIgnoreCase))
-        {
-            WatchdogCheck();
-            return 0;
-        }
-
         // Single-instance gate.
         var mutex = new Mutex(initiallyOwned: true, name: SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {
-            // Another instance is already running 鈥?bring it to attention and exit.
+            // Another instance is already running: bring it to attention and exit.
             Log.Info("Another Decklet instance is already running; exiting.");
             NativeNotify.ShowInfo("Decklet", "Decklet is already running.");
             mutex.Dispose();
@@ -75,43 +61,6 @@ internal static class Program
             // Keep the mutex alive for the lifetime of the process.
             GC.KeepAlive(mutex);
             mutex.Dispose();
-        }
-    }
-
-    /// <summary>
-    /// Invoked by the scheduled watchdog task. If we can acquire the single-instance
-    /// mutex it means the main instance is gone, so we start a new one.
-    /// </summary>
-    private static void WatchdogCheck()
-    {
-        using var mutex = new Mutex(initiallyOwned: true, name: SingleInstanceMutexName, out var createdNew);
-        if (!createdNew)
-        {
-            // Main instance is alive 鈥?nothing to do.
-            return;
-        }
-
-        var exePath = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(exePath))
-        {
-            Log.Warn("WatchdogCheck: could not determine exe path.");
-            return;
-        }
-
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = exePath,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
-            });
-            Log.Info("WatchdogCheck: started new instance.");
-        }
-        catch (Exception ex)
-        {
-            Log.Error("WatchdogCheck: failed to start instance.", ex);
         }
     }
 }
@@ -138,4 +87,3 @@ internal static class NativeNotify
         }
     }
 }
-
