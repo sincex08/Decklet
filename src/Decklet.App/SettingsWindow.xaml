@@ -48,7 +48,7 @@
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="MinWidth" Value="34"/>
+            <Setter Property="MinWidth" Value="48"/>
             <Setter Property="TextAlignment" Value="Right"/>
         </Style>
     </Window.Resources>
@@ -156,45 +156,63 @@
 
                             <!-- Hotkey -->
                             <Border Style="{StaticResource Card}" Margin="0,0,0,14">
-                                <StackPanel>
-                                    <TextBlock Text="全局快捷键" Style="{StaticResource FieldLabel}"/>
-                                    <TextBlock Text="按下这个组合键呼出或隐藏动作面板。点进输入框后直接按下想要的组合。"
-                                               Style="{StaticResource FieldHint}"/>
-                                    <TextBox x:Name="HotkeyTextBox" Style="{StaticResource InputBox}"
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="230"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <TextBlock Text="全局快捷键" Style="{StaticResource FieldLabel}"/>
+                                        <TextBlock Text="点进输入框后直接按下想要的组合。" Style="{StaticResource FieldHint}" Margin="0"/>
+                                    </StackPanel>
+                                    <TextBox Grid.Column="1" x:Name="HotkeyTextBox" Style="{StaticResource InputBox}"
+                                             Width="260" HorizontalAlignment="Left" VerticalAlignment="Center"
                                              IsReadOnly="True" IsReadOnlyCaretVisible="False"
                                              Cursor="Hand" FontWeight="SemiBold"
+                                             GotFocus="OnHotkeyGotFocus"
+                                             LostFocus="OnHotkeyLostFocus"
                                              KeyDown="OnHotkeyKeyDown"/>
-                                </StackPanel>
+                                </Grid>
                             </Border>
 
                             <!-- Theme -->
                             <Border Style="{StaticResource Card}" Margin="0,0,0,14">
-                                <StackPanel>
-                                    <TextBlock Text="主题" Style="{StaticResource FieldLabel}"/>
-                                    <TextBlock Text="立即生效；跟随系统时会随 Windows 应用模式自动切换。"
-                                               Style="{StaticResource FieldHint}"/>
-                                    <ComboBox x:Name="ThemeComboBox" Style="{StaticResource ComboSkin}"
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="230"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <TextBlock Text="主题" Style="{StaticResource FieldLabel}"/>
+                                        <TextBlock Text="立即生效；跟随系统时自动切换。" Style="{StaticResource FieldHint}" Margin="0"/>
+                                    </StackPanel>
+                                    <ComboBox Grid.Column="1" x:Name="ThemeComboBox" Style="{StaticResource ComboSkin}"
                                               ItemContainerStyle="{StaticResource ComboItem}"
-                                              Width="220" HorizontalAlignment="Left"
+                                              Width="260" HorizontalAlignment="Left" VerticalAlignment="Center"
                                               SelectionChanged="OnThemeChanged">
                                         <ComboBoxItem Content="跟随系统"/>
                                         <ComboBoxItem Content="浅色"/>
                                         <ComboBoxItem Content="深色"/>
                                     </ComboBox>
-                                </StackPanel>
+                                </Grid>
                             </Border>
 
                             <!-- Startup -->
                             <Border Style="{StaticResource Card}" Margin="0,0,0,14">
-                                <StackPanel>
-                                    <TextBlock Text="启动" Style="{StaticResource FieldLabel}"
-                                               Margin="0,0,0,12"/>
-                                    <CheckBox x:Name="AutostartToggle" Style="{StaticResource Switch}"
-                                              Content="开机自启动" Checked="OnAutostartToggled"
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="230"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <TextBlock Text="开机自启动" Style="{StaticResource FieldLabel}"/>
+                                        <TextBlock Text="登录 Windows 后自动在托盘中运行。" Style="{StaticResource FieldHint}" Margin="0"/>
+                                    </StackPanel>
+                                    <CheckBox Grid.Column="1" x:Name="AutostartToggle" Style="{StaticResource Switch}"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center"
+                                              Checked="OnAutostartToggled"
                                               Unchecked="OnAutostartToggled"/>
-                                    <TextBlock Text="登录 Windows 后自动在托盘中运行 Decklet。"
-                                               Style="{StaticResource FieldHint}" Margin="50,0,0,0"/>
-                                </StackPanel>
+                                </Grid>
                             </Border>
 
                             <!-- Panel appearance -->
@@ -202,6 +220,19 @@
                                 <StackPanel>
                                     <TextBlock Text="面板外观" Style="{StaticResource FieldLabel}"
                                                Margin="0,0,0,14"/>
+
+                                    <Grid Margin="0,0,0,14">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="230"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="跟随鼠标打开" Style="{StaticResource FieldLabel}"/>
+                                            <TextBlock Text="关闭后面板固定在屏幕中央打开。" Style="{StaticResource FieldHint}" Margin="0"/>
+                                        </StackPanel>
+                                        <CheckBox Grid.Column="1" x:Name="FollowMouseToggle" Style="{StaticResource Switch}"
+                                                  HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                    </Grid>
 
                                     <Grid Margin="0,0,0,14">
                                         <Grid.ColumnDefinitions>
@@ -215,6 +246,8 @@
                                         </StackPanel>
                                         <Slider Grid.Column="1" x:Name="ColumnsSlider" Style="{StaticResource SliderSkin}"
                                                 Minimum="2" Maximum="8" TickFrequency="1" IsSnapToTickEnabled="True"
+                                                IsMoveToPointEnabled="True" SmallChange="1" LargeChange="1"
+                                                MaxWidth="420" HorizontalAlignment="Stretch"
                                                 VerticalAlignment="Center" Margin="16,0"/>
                                         <TextBlock Grid.Column="2" Style="{StaticResource SliderValue}"
                                                    Text="{Binding PanelColumnsText}"/>
@@ -232,6 +265,8 @@
                                         </StackPanel>
                                         <Slider Grid.Column="1" x:Name="ButtonSizeSlider" Style="{StaticResource SliderSkin}"
                                                 Minimum="48" Maximum="140" TickFrequency="4" IsSnapToTickEnabled="True"
+                                                IsMoveToPointEnabled="True" SmallChange="4" LargeChange="8"
+                                                MaxWidth="420" HorizontalAlignment="Stretch"
                                                 VerticalAlignment="Center" Margin="16,0"/>
                                         <TextBlock Grid.Column="2" Style="{StaticResource SliderValue}"
                                                    Text="{Binding PanelButtonSizeText}"/>
@@ -249,7 +284,9 @@
                                         </StackPanel>
                                         <Slider Grid.Column="1" x:Name="OpacitySlider" Style="{StaticResource SliderSkin}"
                                                 Minimum="0.4" Maximum="1.0" TickFrequency="0.01"
-                                                IsSnapToTickEnabled="True"
+                                                IsSnapToTickEnabled="True" SmallChange="0.01" LargeChange="0.05"
+                                                IsMoveToPointEnabled="True"
+                                                MaxWidth="420" HorizontalAlignment="Stretch"
                                                 VerticalAlignment="Center" Margin="16,0"/>
                                         <TextBlock Grid.Column="2" Style="{StaticResource SliderValue}"
                                                    Text="{Binding PanelOpacityText}"/>
@@ -342,9 +379,10 @@
                             <ItemsControl ItemsSource="{Binding PluginItems}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Style="{StaticResource Card}" Margin="0,0,0,12" Padding="18"
+                                        <Border Style="{StaticResource CardInteractive}" Margin="0,0,0,12" Padding="18"
                                                 Cursor="Hand" Tag="{Binding Id}"
-                                                MouseLeftButtonDown="OnPluginCardClick">
+                                                MouseLeftButtonDown="OnPluginCardClick"
+                                                KeyDown="OnPluginCardKeyDown">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
@@ -356,6 +394,7 @@
                                                 <Border Grid.Column="0" Width="42" Height="42"
                                                         CornerRadius="11"
                                                         Background="{DynamicResource AccentSoftBrush}"
+                                                        Opacity="{Binding ContentOpacity}"
                                                         VerticalAlignment="Top" Margin="0,0,14,0">
                                                     <TextBlock Text="{Binding Initial}" FontSize="18"
                                                                FontWeight="Bold"
@@ -365,7 +404,8 @@
                                                 </Border>
 
                                                 <!-- Text: name / description / version · author -->
-                                                <StackPanel Grid.Column="1" Margin="0,0,14,0">
+                                                <StackPanel Grid.Column="1" Margin="0,0,14,0"
+                                                            Opacity="{Binding ContentOpacity}">
                                                     <StackPanel Orientation="Horizontal">
                                                         <TextBlock Text="{Binding Name}" FontSize="14"
                                                                    FontWeight="SemiBold"
@@ -381,6 +421,14 @@
                                                             <TextBlock Text="{Binding ActionCountText}" FontSize="10"
                                                                        Foreground="{DynamicResource AccentBrush}"/>
                                                         </Border>
+                                                        <!-- Disabled chip lives in the badge row, so the card
+                                                             height is identical whether enabled or not -->
+                                                        <Border Style="{StaticResource Badge}" Margin="6,0,0,0"
+                                                                Background="{DynamicResource DangerSoftBrush}"
+                                                                Visibility="{Binding IsEnabled, Converter={StaticResource InverseBoolToVis}}">
+                                                            <TextBlock Text="已停用" FontSize="10"
+                                                                       Foreground="{DynamicResource DangerBrush}"/>
+                                                        </Border>
                                                     </StackPanel>
                                                     <TextBlock Text="{Binding Description}"
                                                                Style="{StaticResource CaptionText}"
@@ -391,9 +439,9 @@
                                                     </TextBlock>
                                                 </StackPanel>
 
-                                                <!-- Actions: enable toggle + uninstall -->
+                                                <!-- Actions: enable toggle + uninstall + affordance chevron -->
                                                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
-                                                    <CheckBox Style="{StaticResource Switch}" Margin="0,0,10,0"
+                                                    <CheckBox Style="{StaticResource Switch}" Margin="0,0,16,0"
                                                               IsChecked="{Binding IsEnabled, Mode=OneWay}"
                                                               Checked="OnPluginEnabledToggled"
                                                               Unchecked="OnPluginEnabledToggled"
@@ -401,6 +449,10 @@
                                                     <Button Style="{StaticResource DangerGhostButton}"
                                                             Content="卸载" Tag="{Binding Id}"
                                                             Click="OnUninstallPluginClick"/>
+                                                    <TextBlock Text="›" FontSize="20" FontWeight="Light"
+                                                               Foreground="{DynamicResource TextTertiaryBrush}"
+                                                               VerticalAlignment="Center" Margin="10,0,0,0"
+                                                               ToolTipService.ToolTip="打开插件设置"/>
                                                 </StackPanel>
                                             </Grid>
                                         </Border>
@@ -426,6 +478,7 @@
                     </Grid.ColumnDefinitions>
 
                     <TextBlock Grid.Column="0" Text="{Binding StatusText}"
+                               Visibility="{Binding StatusVisibility}"
                                Style="{StaticResource CaptionText}"
                                VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis"
@@ -434,8 +487,6 @@
                     <StackPanel Grid.Column="1" Orientation="Horizontal">
                         <Button Style="{StaticResource GhostButton}" Content="取消"
                                 Click="OnCancelClick" Margin="0,0,8,0"/>
-                        <Button Style="{StaticResource SecondaryButton}" Content="应用"
-                                Click="OnApplyClick" Margin="0,0,8,0"/>
                         <Button Style="{StaticResource PrimaryButton}" Content="保存"
                                 Click="OnSaveClick"/>
                     </StackPanel>

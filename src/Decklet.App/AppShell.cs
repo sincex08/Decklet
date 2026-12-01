@@ -146,7 +146,9 @@ internal sealed class AppShell : IDisposable
         };
 
         _tray.MouseClick += OnTrayMouseClick;
-        _tray.DoubleClick += (_, _) => Dispatch(() => _panelService.Toggle());
+        // NOTE: no DoubleClick handler — a tray double-click also fires MouseClick twice,
+        // so handling both used to run Toggle() three times within milliseconds and race
+        // the WPF window teardown (NullReferenceException seen on 2026-12-01).
 
         Log.Info($"AppShell: NotifyIcon visible={_tray.Visible}, iconSize={( _icon is null ? "null" : $"{_icon.Width}x{_icon.Height}" )}");
     }
@@ -179,7 +181,14 @@ internal sealed class AppShell : IDisposable
     private void OnTrayMouseClick(object? sender, MouseEventArgs e)
     {
         if (e.Button == MouseButtons.Left)
+        {
+            // Grab focus so Esc / 1-9 work on the tray-opened panel too. The earlier
+            // 1.5-2s tray delay was NOT the focus grab — it was ProcessInfo calling
+            // ResolveEffectiveDirectory(), which spawned powershell.exe and waited up
+            // to 2s whenever Explorer was in the foreground. That call is gone now, so
+            // focus grabbing is fast on this path as well.
             Dispatch(() => _panelService.Toggle());
+        }
     }
 
     /// <summary>

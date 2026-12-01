@@ -55,6 +55,10 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
                 Columns = src.Panel.Columns,
                 ButtonSize = src.Panel.ButtonSize,
                 Opacity = src.Panel.Opacity,
+                // Without copying this the toggle always initialized from the CLR default
+                // (true), so a saved "off" rendered as "on" while positioning honoured the
+                // real on-disk value — the exact inversion reported on 2026-12-01.
+                FollowMouse = src.Panel.FollowMouse,
             },
         };
 
@@ -95,11 +99,56 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     public bool HasPluginErrors => PluginErrors.Count > 0;
     public bool HasNoPlugins => PluginItems.Count == 0;
 
-    private string _statusText = "就绪";
+    private string _statusText = string.Empty;
+    private System.Windows.Threading.DispatcherTimer? _statusResetTimer;
+
+    /// <summary>
+    /// Transient status line: shows an operation result for a few seconds, then fades
+    /// back to empty. A permanently resident "就绪" looked like an unacknowledged
+    /// validation error (P2 fix) and pushed the footer into "something is wrong" mode.
+    /// </summary>
     public string StatusText
     {
         get => _statusText;
-        set { _statusText = value; OnPropertyChanged(); }
+        set
+        {
+            _statusText = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(StatusVisibility));
+
+            _statusResetTimer ??= CreateStatusResetTimer();
+            if (!string.IsNullOrEmpty(value))
+            {
+                _statusResetTimer.Stop();
+                _statusResetTimer.Start();
+            }
+            else
+            {
+                _statusResetTimer.Stop();
+            }
+        }
+    }
+
+    /// <summary>Collapsed while the status line is empty.</summary>
+    public System.Windows.Visibility StatusVisibility
+        => string.IsNullOrEmpty(_statusText)
+            ? System.Windows.Visibility.Collapsed
+            : System.Windows.Visibility.Visible;
+
+    private System.Windows.Threading.DispatcherTimer CreateStatusResetTimer()
+    {
+        var timer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(4)
+        };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            _statusText = string.Empty;
+            OnPropertyChanged(nameof(StatusText));
+            OnPropertyChanged(nameof(StatusVisibility));
+        };
+        return timer;
     }
 
     private string _hotkeyText = string.Empty;
@@ -107,6 +156,18 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     {
         get => _hotkeyText;
         set { _hotkeyText = value; OnPropertyChanged(); }
+    }
+
+    // Hotkey recorder affordance: while focused, show an inline hint instead of
+    // the bare combo. The real combo is kept in HotkeyText (the saved value).
+    private void OnHotkeyGotFocus(object sender, RoutedEventArgs e)
+    {
+        HotkeyTextBox.Text = "按下组合键，Esc 取消";
+    }
+
+    private void OnHotkeyLostFocus(object sender, RoutedEventArgs e)
+    {
+        HotkeyTextBox.Text = string.IsNullOrEmpty(HotkeyText) ? "—" : HotkeyText;
     }
 
     public double PanelColumns
@@ -120,7 +181,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         }
     }
 
-    public string PanelColumnsText => ((int)Math.Round(PanelColumns)).ToString();
+    public string PanelColumnsText => $"{(int)Math.Round(PanelColumns)} 列";
 
     public double PanelButtonSize
     {
@@ -133,7 +194,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         }
     }
 
-    public string PanelButtonSizeText => ((int)Math.Round(PanelButtonSize)).ToString();
+    public string PanelButtonSizeText => $"{(int)Math.Round(PanelButtonSize)} px";
 
     public double PanelOpacity
     {
@@ -164,6 +225,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         ColumnsSlider.Value = _settings.Panel.Columns;
         ButtonSizeSlider.Value = _settings.Panel.ButtonSize;
         OpacitySlider.Value = _settings.Panel.Opacity;
+        FollowMouseToggle.IsChecked = _settings.Panel.FollowMouse;
         ThemeComboBox.SelectedIndex = _settings.Theme switch
         {
             AppTheme.Light => 1,
@@ -176,6 +238,17 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         ColumnsSlider.ValueChanged += OnSliderValueChanged;
         ButtonSizeSlider.ValueChanged += OnSliderValueChanged;
         OpacitySlider.ValueChanged += OnSliderValueChanged;
+
+        // The *Text labels read the sliders, and they were evaluated when the DataContext
+        // was set — before InitializeUi put the real values on the sliders. At that point
+        // the sliders still held their XAML minimums, so the labels showed "2 列 / 48 px /
+        // 40%" even though the saved settings were e.g. 4/80/0.97, and all three labels
+        // only "caught up" together on the first ValueChanged (one click on any slider
+        // looked like it changed all three values). Refresh them now that the real
+        // values are loaded.
+        OnPropertyChanged(nameof(PanelColumnsText));
+        OnPropertyChanged(nameof(PanelButtonSizeText));
+        OnPropertyChanged(nameof(PanelOpacityText));
 
         VersionText.Text = $"v{typeof(SettingsWindow).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"}";
         PluginsPathText.Text = _panelService.PluginsRootDir;
@@ -245,6 +318,15 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
             or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
         {
+            e.Handled = true;
+            return;
+        }
+
+        // Esc with no modifier cancels the recording instead of binding "Esc".
+        if (key == Key.Escape && modifiers.Count == 0)
+        {
+            HotkeyTextBox.Text = string.IsNullOrEmpty(HotkeyText) ? "—" : HotkeyText;
+            HotkeyTextBox.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next));
             e.Handled = true;
             return;
         }
@@ -392,10 +474,15 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         var enable = sender is CheckBox cb && cb.IsChecked == true;
         var result = _panelService.SetPluginEnabled(pluginId, enable);
         StatusText = result.Message;
+
+        // Update the card's VM in place — no RefreshPlugins() rebuild (it flashed every switch).
+        var vm = PluginItems.FirstOrDefault(p => p.Id == pluginId);
+        if (vm is not null) vm.IsEnabled = enable;
+
         if (!result.Success)
         {
             MessageBox.Show(this, result.Message, "操作失败", MessageBoxButton.OK, MessageBoxImage.Warning);
-            RefreshPlugins(); // revert the toggle visual
+            if (vm is not null) vm.IsEnabled = !enable; // revert card + checkbox via INPC
         }
     }
 
@@ -413,8 +500,22 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             source = System.Windows.Media.VisualTreeHelper.GetParent(source);
         }
 
-        if (sender is not Border { Tag: string pluginId }) return;
+        if (sender is Border { Tag: string pluginId })
+            OpenPluginSettings(pluginId);
+    }
 
+    // Keyboard parity: Enter/Space on a focused card opens the plugin's settings window,
+    // so the card is reachable and operable without a mouse.
+    private void OnPluginCardKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter && e.Key != Key.Space) return;
+        if (sender is Border { Tag: string pluginId })
+            OpenPluginSettings(pluginId);
+        e.Handled = true;
+    }
+
+    private void OpenPluginSettings(string pluginId)
+    {
         if (!_panelService.TryGetPluginInstance(pluginId, out var plugin))
         {
             StatusText = $"无法打开插件 {pluginId} 的设置。";
@@ -427,7 +528,8 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             var window = new PluginSettingsWindow(name, plugin, _panelService.HostServices);
             window.Owner = this;
             window.ShowDialog();
-            RefreshPlugins();
+            // No RefreshPlugins() here: opening/closing a plugin's settings changes nothing
+            // in the list, and the rebuild made every toggle switch visibly flash.
         }
         catch (Exception ex)
         {
@@ -506,12 +608,6 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             Close();
     }
 
-    private void OnApplyClick(object sender, RoutedEventArgs e)
-    {
-        if (ApplyChanges())
-            StatusText = "已保存";
-    }
-
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {
         // The theme was applied live; put back whatever is on disk so Cancel really cancels.
@@ -527,6 +623,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             _settings.Panel.Columns = (int)Math.Round(PanelColumns);
             _settings.Panel.ButtonSize = (int)Math.Round(PanelButtonSize);
             _settings.Panel.Opacity = PanelOpacity;
+            _settings.Panel.FollowMouse = FollowMouseToggle.IsChecked == true;
             _settings.Theme = ThemeComboBox.SelectedIndex switch
             {
                 1 => AppTheme.Light,

@@ -11,4 +11,10 @@ public sealed class PanelSettings
 
     /// <summary>Opacity of the panel window (0.0 – 1.0).</summary>
     public double Opacity { get; set; } = 0.97;
+
+    /// <summary>
+    /// When true the panel opens at the mouse cursor; when false it opens
+    /// centered in the monitor's work area.
+    /// </summary>
+    public bool FollowMouse { get; set; } = true;
 }

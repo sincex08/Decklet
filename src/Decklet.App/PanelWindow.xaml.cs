@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using Decklet.App.Controls;
 using Decklet.App.Services;
@@ -17,10 +18,10 @@ using Decklet.Core;
 namespace Decklet.App;
 
 /// <summary>
-/// Transparent, borderless popup panel shown near the cursor. Displays one grid slot
-/// per enabled plugin <see cref="IActionProvider"/>. Keyboard shortcuts: Esc closes,
-/// 1–9 select directly, arrow keys navigate, Enter executes the focused slot.
-/// Clicking anywhere outside the window (Deactivated) closes it.
+/// Transparent, borderless popup panel shown near the cursor (or centred). Displays
+/// one grid slot per enabled plugin <see cref="IActionProvider"/>. Keyboard shortcuts:
+/// Esc closes, 1–9 select directly, arrow keys navigate, Enter executes the focused
+/// slot. The title bar has an explicit close button; blank areas drag the window.
 /// </summary>
 public partial class PanelWindow : Window, INotifyPropertyChanged
 {
@@ -49,6 +50,7 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
         InitializeComponent();
         DataContext = this;
 
+        ApplyBackgroundOpacity();
         BuildSlots();
         PositionNearCursor();
     }
@@ -71,10 +73,25 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
             var process = string.IsNullOrEmpty(_foreground.ProcessName)
                 ? "Unknown"
                 : _foreground.ProcessName;
-            var dir = _panelService.ResolveEffectiveDirectory(_foreground);
-            return string.IsNullOrEmpty(dir) ? process : $"{process}  ·  {dir}";
+
+            // When the panel is invoked while Decklet itself is the foreground process
+            // (e.g. right after a tray click), the title would read "Decklet Decklet".
+            // Suppress the redundant process label in that case.
+            if (string.Equals(process, "Decklet", StringComparison.OrdinalIgnoreCase))
+                return string.Empty;
+
+            // The title used to append the active Explorer directory via
+            // ResolveEffectiveDirectory(), which spawns powershell.exe and waits up to
+            // 2 seconds. When the panel was opened from the tray, Explorer is the
+            // foreground process, so this ran on the UI thread and delayed the panel
+            // by ~1.5-2s (the hotkey path, with a normal app in front, skipped it).
+            // That cosmetic detail is not worth the stall — show only the process name.
+            return process;
         }
     }
+
+    public Visibility ProcessInfoVisibility
+        => string.IsNullOrEmpty(ProcessInfo) ? Visibility.Collapsed : Visibility.Visible;
 
     public int Columns => Math.Max(1, _panelSettings.Columns);
 
@@ -83,10 +100,32 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
         get
         {
             var o = _panelSettings.Opacity;
-            if (o < 0.1) o = 0.1;
+            // Match the settings slider's floor (OpacitySlider Minimum=0.4). The old 0.1
+            // floor let a corrupted config render a ghost panel the user couldn't read.
+            if (o < 0.4) o = 0.4;
             if (o > 1.0) o = 1.0;
             return o;
         }
+    }
+
+    // Transparency must affect only the backdrop — binding the root Border's Opacity
+    // faded title/slot text too and destroyed contrast at low settings. We clone the
+    // panel background brush (window is AllowsTransparency, so brush opacity really
+    // shows the desktop through) and scale the drop shadow to match.
+    private void ApplyBackgroundOpacity()
+    {
+        var opacity = PanelOpacity;
+        if (opacity >= 1.0) return;
+
+        if (TryFindResource("PanelBackgroundBrush") is System.Windows.Media.Brush sourceBrush)
+        {
+            var faded = sourceBrush.Clone();
+            faded.Opacity = opacity;
+            RootBorder.Background = faded;
+        }
+
+        if (RootBorder.Effect is DropShadowEffect shadow)
+            shadow.Opacity = 0.22 * opacity;
     }
 
     // ── Slot construction ─────────────────────────────────────────────────────
@@ -110,7 +149,12 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
                 Index = (i < 9) ? i + 1 : 0,
                 SlotSize = buttonSize,
                 Tag = provider,
-                ToolTip = descriptor.Description,
+                // Slot labels can be ellipsised at small button sizes (48px fits ~3 CJK
+                // chars), so the tooltip must always carry the full name, not just the
+                // plugin-supplied description.
+                ToolTip = string.IsNullOrWhiteSpace(descriptor.Description)
+                    ? descriptor.DisplayName
+                    : $"{descriptor.DisplayName}\n{descriptor.Description}",
             };
             slot.Click += OnSlotClick;
             // The visual tree is a custom template, so the WPF automation peer has no
@@ -137,46 +181,74 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
 
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            // With SizeToContent the first pass can still report zeros. Force layout so
-            // the measured size is real before clamping.
-            UpdateLayout();
-
-            var screen = System.Windows.Forms.Screen.FromPoint(
-                new System.Drawing.Point(pt.X, pt.Y));
-            var workArea = screen.WorkingArea; // physical pixels
-
-            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            if (hwnd == IntPtr.Zero)
+            // A burst toggle can close this window before the queued position callback
+            // runs; touching Opacity on a closing window throws (seen 2026-12-01 09:23).
+            if (_closing)
             {
-                Log.Warn("PanelWindow: no HWND yet, skipping positioning.");
                 return;
             }
 
-            // Ask the OS for the real pixel size instead of converting WPF's DIP size:
-            // the DIP→device matrix is not available before the first render, and
-            // guessing it silently falls back to identity at 150% scaling.
-            if (!GetWindowRect(hwnd, out var rect))
+            try
             {
-                Log.Warn("PanelWindow: GetWindowRect failed, skipping positioning.");
-                return;
+                // With SizeToContent the first pass can still report zeros. Force layout so
+                // the measured size is real before clamping.
+                UpdateLayout();
+
+                var screen = System.Windows.Forms.Screen.FromPoint(
+                    new System.Drawing.Point(pt.X, pt.Y));
+                var workArea = screen.WorkingArea; // physical pixels
+
+                var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+                if (hwnd == IntPtr.Zero)
+                {
+                    Log.Warn("PanelWindow: no HWND yet, skipping positioning.");
+                    return;
+                }
+
+                // Ask the OS for the real pixel size instead of converting WPF's DIP size:
+                // the DIP→device matrix is not available before the first render, and
+                // guessing it silently falls back to identity at 150% scaling.
+                if (!GetWindowRect(hwnd, out var rect))
+                {
+                    Log.Warn("PanelWindow: GetWindowRect failed, skipping positioning.");
+                    return;
+                }
+
+                int width = Math.Max(1, rect.Right - rect.Left);
+                int height = Math.Max(1, rect.Bottom - rect.Top);
+
+                int left;
+                int top;
+                if (_panelSettings.FollowMouse)
+                {
+                    left = pt.X;
+                    top = pt.Y;
+                }
+                else
+                {
+                    // Fixed mode: centered in the monitor's work area.
+                    left = workArea.Left + ((workArea.Right - workArea.Left) - width) / 2;
+                    top = workArea.Top + ((workArea.Bottom - workArea.Top) - height) / 2;
+                }
+
+                if (left + width > workArea.Right) left = workArea.Right - width;
+                if (left < workArea.Left) left = workArea.Left;
+                if (top + height > workArea.Bottom) top = workArea.Bottom - height;
+                if (top < workArea.Top) top = workArea.Top;
+
+                SetWindowPos(hwnd, IntPtr.Zero, left, top, 0, 0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+                Log.Info($"PanelWindow: positioned at ({left},{top}) {width}x{height} " +
+                         $"(cursor {pt.X},{pt.Y}, work {workArea.Left},{workArea.Top}-{workArea.Right},{workArea.Bottom}).");
             }
-
-            int width = Math.Max(1, rect.Right - rect.Left);
-            int height = Math.Max(1, rect.Bottom - rect.Top);
-
-            int left = pt.X;
-            int top = pt.Y;
-
-            if (left + width > workArea.Right) left = workArea.Right - width;
-            if (left < workArea.Left) left = workArea.Left;
-            if (top + height > workArea.Bottom) top = workArea.Bottom - height;
-            if (top < workArea.Top) top = workArea.Top;
-
-            SetWindowPos(hwnd, IntPtr.Zero, left, top, 0, 0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-
-            Log.Info($"PanelWindow: positioned at ({left},{top}) {width}x{height} " +
-                     $"(cursor {pt.X},{pt.Y}, work {workArea.Left},{workArea.Top}-{workArea.Right},{workArea.Bottom}).");
+            finally
+            {
+                // The window starts at Opacity 0 (see XAML) so the first visible frame is
+                // already at its final position — otherwise it flashes at the default
+                // position for one frame before SetWindowPos moves it.
+                Opacity = 1;
+            }
         }), DispatcherPriority.Loaded);
     }
 
@@ -192,26 +264,40 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        // Any close path (button, Esc, Deactivated, empty-area click) goes through here,
-        // so this is the one reliable place to latch the state used by OnDeactivated.
+        // Single latch for every close path (close button, Esc, slot action).
         _closing = true;
         base.OnClosing(e);
     }
 
-    private void OnDeactivated(object? sender, EventArgs e)
+    private void OnCloseButtonClick(object sender, RoutedEventArgs e)
     {
-        // Deactivated can fire again while the window is already closing (e.g. when
-        // ExecuteAndClose closed us and the focus returns to the previous window).
-        // Calling Close() at that point throws InvalidOperationException.
-        if (_closing) return;
         Close();
     }
 
     private void OnBorderMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        // Click on empty padding area → close.
-        if (e.OriginalSource == RootBorder)
-            Close();
+        // Empty areas (padding, title row) DRAG the window. Slot buttons and the
+        // close button bubble mouse-down up to this handler too, so walk the visual
+        // tree and leave those to their own Click handling.
+        if (e.OriginalSource is not Visual source) return;
+
+        var node = source;
+        while (node is not null && !ReferenceEquals(node, RootBorder))
+        {
+            if (node is SlotButton || node is System.Windows.Controls.Primitives.ButtonBase) return;
+            node = VisualTreeHelper.GetParent(node) as Visual;
+        }
+
+        try
+        {
+            DragMove();
+            e.Handled = true;
+        }
+        catch (InvalidOperationException)
+        {
+            // DragMove throws when the left button is no longer pressed (e.g. a
+            // synthetic activation click) — safe to ignore.
+        }
     }
 
     private void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
@@ -288,19 +374,42 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
     /// Brings the panel to the foreground and gives it keyboard focus.
     /// </summary>
     /// <remarks>
-    /// The panel is shown from a WM_HOTKEY handler, so Decklet is not the foreground
-    /// process. Windows' foreground lock then silently ignores a plain Activate() or
-    /// SetForegroundWindow() call, leaving our window visible but without focus — which
-    /// kills the 1-9 / arrow / Enter / Esc shortcuts that are the main way to use it.
-    /// Attaching to the current foreground thread's input queue lifts that restriction
-    /// for the duration of the call.
+    /// The panel is shown from a WM_HOTKEY handler or a tray click, so Decklet is
+    /// usually not the foreground process and Windows' foreground lock silently
+    /// ignores a plain Activate()/SetForegroundWindow(). Attaching to the current
+    /// foreground thread's input queue lifts that restriction.
+    /// Best effort, SINGLE synchronous attempt: attaching couples our input queue
+    /// with the foreground thread's — and on the tray path that thread is Explorer,
+    /// which is busy right after a tray click. A delayed detach (~150ms, tried on
+    /// 2026-12-01 to fix a permission-revert race) stalled the whole UI thread for
+    /// seconds there, and six retries made it worse. Without focus the panel is
+    /// still fully usable by mouse (and the close button / drag work); keyboard
+    /// shortcuts engage once the user clicks the panel once.
     /// </remarks>
     public void ForceForeground()
     {
+        if (TryTakeForeground())
+        {
+            return;
+        }
+
+        Log.Info("PanelWindow: shown without keyboard focus (foreground lock); click the panel once to enable shortcuts.");
+    }
+
+    private bool TryTakeForeground()
+    {
         var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero) return;
+        if (hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
 
         var foreground = GetForegroundWindow();
+        if (foreground == hwnd)
+        {
+            return true;
+        }
+
         uint foregroundThread = foreground == IntPtr.Zero
             ? 0
             : GetWindowThreadProcessId(foreground, out _);
@@ -328,11 +437,19 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
         }
         finally
         {
+            // Detach synchronously. Windows re-validates the foreground permission
+            // while processing the activation messages, and an immediate detach can
+            // let the grant revert — but keeping the threads attached any longer
+            // couples our message processing to the foreground thread (Explorer on
+            // the tray path), which stalled panel display for seconds. Focus is
+            // deliberately best-effort; usability never depends on it.
             if (attached)
             {
                 AttachThreadInput(thisThread, foregroundThread, false);
             }
         }
+
+        return GetForegroundWindow() == hwnd;
     }
 
     // ── Win32 ─────────────────────────────────────────────────────────────────

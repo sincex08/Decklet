@@ -13,12 +13,27 @@
 
     <!-- ══════════════════════════════ Typography ══════════════════════════════ -->
 
-    <sys:Double x:Key="FontSizeCaption">11</sys:Double>
+    <sys:Double x:Key="FontSizeCaption">12</sys:Double>
     <sys:Double x:Key="FontSizeBody">13</sys:Double>
     <sys:Double x:Key="FontSizeSubtitle">15</sys:Double>
     <sys:Double x:Key="FontSizeTitle">22</sys:Double>
 
     <FontFamily x:Key="AppFontFamily">Microsoft YaHei UI, Segoe UI</FontFamily>
+
+    <!-- Rounded keyboard focus ring. Without this, WPF falls back to its default
+         black dashed rectangle, which clashes with the soft, rounded visual language. -->
+    <Style x:Key="RoundedFocusVisual">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Rectangle Margin="-3" SnapsToDevicePixels="true"
+                               Stroke="{DynamicResource AccentBrush}"
+                               StrokeThickness="1.5"
+                               RadiusX="8" RadiusY="8"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 
     <Style x:Key="TitleText" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
@@ -67,6 +82,21 @@
         <Setter Property="Padding" Value="12"/>
     </Style>
 
+    <!-- Clickable card: hover/focus affordance so users can tell the whole card opens
+         the plugin's settings. Based on Card; only adds interaction states. -->
+    <Style x:Key="CardInteractive" TargetType="Border" BasedOn="{StaticResource Card}">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource RoundedFocusVisual}"/>
+        <Setter Property="Focusable" Value="True"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
     <Style x:Key="SectionDivider" TargetType="Border">
         <Setter Property="Height" Value="1"/>
         <Setter Property="Background" Value="{DynamicResource DividerBrush}"/>
@@ -76,6 +106,7 @@
     <!-- ══════════════════════════════ Buttons ══════════════════════════════ -->
 
     <Style x:Key="PrimaryButton" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource RoundedFocusVisual}"/>
         <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
         <Setter Property="FontSize" Value="{StaticResource FontSizeBody}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
@@ -112,6 +143,7 @@
     </Style>
 
     <Style x:Key="SecondaryButton" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource RoundedFocusVisual}"/>
         <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
         <Setter Property="FontSize" Value="{StaticResource FontSizeBody}"/>
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
@@ -145,6 +177,7 @@
     </Style>
 
     <Style x:Key="GhostButton" TargetType="Button">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource RoundedFocusVisual}"/>
         <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
         <Setter Property="FontSize" Value="12"/>
         <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
@@ -169,8 +202,31 @@
         </Setter>
     </Style>
 
+    <!-- Destructive action: neutral by default, only turns red on hover/focus so three
+         plugin cards don't show three permanent red dots competing with the primary CTA. -->
     <Style x:Key="DangerGhostButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
-        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+        <Setter Property="Padding" Value="10,8"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                            CornerRadius="6" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DangerSoftBrush}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <!-- ══════════════════════════════ Inputs ══════════════════════════════ -->
@@ -312,6 +368,7 @@
 
     <!-- Toggle switch (no dependency on WPF-UI's Fluent look) -->
     <Style x:Key="Switch" TargetType="CheckBox">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource RoundedFocusVisual}"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Template">
             <Setter.Value>
@@ -365,17 +422,33 @@
     <Style x:Key="SliderSkin" TargetType="Slider">
         <Setter Property="Height" Value="24"/>
         <Setter Property="Cursor" Value="Hand"/>
+        <!-- Whole-control focus ring: keyboard users can see the focused slider
+             (P2 fix — previously no focus indication at all). -->
+        <Setter Property="FocusVisualStyle" Value="{StaticResource RoundedFocusVisual}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Slider">
-                    <Grid VerticalAlignment="Center">
-                        <Border Height="4" CornerRadius="2" Background="{DynamicResource InputStrokeBrush}"/>
+                    <!-- MinWidth guards against collapsing to thumb-only if a host ever
+                         places the slider in a Left+Auto width layout. -->
+                    <Grid VerticalAlignment="Center" MinWidth="160">
+                        <!-- Base track: deliberately dark enough to read on the white card
+                             (the previous #E2E2EC looked invisible → "what are these circles?") -->
+                        <Border Height="4" CornerRadius="2" VerticalAlignment="Center"
+                                Background="#FFD8DAE6"/>
                         <Track x:Name="PART_Track">
                             <Track.DecreaseRepeatButton>
                                 <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType="RepeatButton">
-                                            <Border Height="4" CornerRadius="2" Background="{DynamicResource AccentBrush}"/>
+                                            <!-- 4px visual fill centered in a 20px transparent
+                                                 hit area: the 4px bar was nearly impossible to
+                                                 click precisely (P2 fix). -->
+                                            <Grid Height="20" Background="Transparent"
+                                                  VerticalAlignment="Center">
+                                                <Border Height="4" CornerRadius="2"
+                                                        VerticalAlignment="Center"
+                                                        Background="{DynamicResource AccentBrush}"/>
+                                            </Grid>
                                         </ControlTemplate>
                                     </RepeatButton.Template>
                                 </RepeatButton>
@@ -384,19 +457,24 @@
                                 <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType="RepeatButton">
-                                            <Border Background="Transparent" Height="4"/>
+                                            <Border Background="Transparent" Height="20"
+                                                    VerticalAlignment="Center"/>
                                         </ControlTemplate>
                                     </RepeatButton.Template>
                                 </RepeatButton>
                             </Track.IncreaseRepeatButton>
                             <Track.Thumb>
-                                <Thumb Width="16" Height="16">
+                                <Thumb Width="16" Height="16" Focusable="False">
                                     <Thumb.Template>
                                         <ControlTemplate TargetType="Thumb">
-                                            <Ellipse x:Name="Knob" Width="16" Height="16"
-                                                     Fill="White"
-                                                     Stroke="{DynamicResource AccentBrush}"
-                                                     StrokeThickness="2"/>
+                                            <!-- Larger transparent hit disc behind the visible
+                                                 knob: easier grab, same look. -->
+                                            <Grid Background="Transparent">
+                                                <Ellipse x:Name="Knob" Width="16" Height="16"
+                                                         Fill="White"
+                                                         Stroke="{DynamicResource AccentBrush}"
+                                                         StrokeThickness="2"/>
+                                            </Grid>
                                         </ControlTemplate>
                                     </Thumb.Template>
                                 </Thumb>
@@ -506,6 +584,7 @@
     <!-- ══════════════════════════════ Navigation ══════════════════════════════ -->
 
     <Style x:Key="NavItemButton" TargetType="RadioButton">
+        <Setter Property="FocusVisualStyle" Value="{StaticResource RoundedFocusVisual}"/>
         <Setter Property="FontFamily" Value="{StaticResource AppFontFamily}"/>
         <Setter Property="FontSize" Value="{StaticResource FontSizeBody}"/>
         <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>

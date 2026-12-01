@@ -63,5 +63,38 @@ public class SlotButton : System.Windows.Controls.Button
     public static readonly DependencyProperty SlotSizeProperty =
         DependencyProperty.Register(
             nameof(SlotSize), typeof(double), typeof(SlotButton),
-            new PropertyMetadata(80.0));
+            new PropertyMetadata(80.0, OnSlotSizeChanged));
+
+    /// <summary>Template parts.</summary>
+    private System.Windows.Controls.TextBlock? _label;
+
+    /// <summary>
+    /// Labels long enough to wrap get two lines; short ones stay single-line so the
+    /// panel keeps an even rhythm. ≥64 DIP slots have room for a second line, smaller
+    /// ones (dense grids) keep one truncated line.
+    /// </summary>
+    public override void OnApplyTemplate()
+    {
+        base.OnApplyTemplate();
+        _label = GetTemplateChild("PART_Label") as System.Windows.Controls.TextBlock;
+        ApplyLabelWrapping();
+    }
+
+    private static void OnSlotSizeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is SlotButton slot)
+        {
+            slot.ApplyLabelWrapping();
+        }
+    }
+
+    private void ApplyLabelWrapping()
+    {
+        if (_label is not null)
+        {
+            _label.TextWrapping = SlotSize >= 64
+                ? TextWrapping.Wrap
+                : TextWrapping.NoWrap;
+        }
+    }
 }

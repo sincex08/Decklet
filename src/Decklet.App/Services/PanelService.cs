@@ -137,8 +137,17 @@ public sealed class PanelService
     {
         if (_panel is not null && _panel.IsVisible)
         {
-            _panel.Close();
+            var closing = _panel;
             _panel = null;
+            try
+            {
+                closing.Close();
+            }
+            catch (Exception ex)
+            {
+                // WPF windows may already be mid-teardown when toggles arrive in a burst.
+                Log.Error("PanelService: failed to close the panel.", ex);
+            }
             return;
         }
 
@@ -157,15 +166,46 @@ public sealed class PanelService
         _lastForeground = ForegroundCapture.Get();
 
         // Show panel near cursor. The panel renders one button per provider.
-        _panel = new PanelWindow(this, providers, _lastForeground, CurrentConfig.Panel);
-        _panel.ActionExecuted += OnPanelActionExecuted;
-        _panel.Closed += (_, _) => _panel = null;
-        _panel.Show();
+        var opening = new PanelWindow(this, providers, _lastForeground, CurrentConfig.Panel);
+        opening.ActionExecuted += OnPanelActionExecuted;
+        // Only null the field when THIS window closes. Without the identity guard, a
+        // stale window's delayed Closed event would null the field that already points
+        // at a freshly opened panel (burst-toggle race).
+        opening.Closed += (sender, _) =>
+        {
+            if (ReferenceEquals(_panel, sender))
+            {
+                _panel = null;
+            }
+        };
+        _panel = opening;
+        try
+        {
+            opening.Show();
 
-        // We are inside a WM_HOTKEY handler, so Decklet is not the foreground process and
-        // Windows' foreground lock would leave the panel visible but unfocused — which
-        // breaks the 1-9 / arrow / Enter / Esc shortcuts. ForceForeground lifts the lock.
-        _panel.ForceForeground();
+            // Decklet is not the foreground process when opened via hotkey or tray, and
+            // Windows' foreground lock would leave the panel visible but unfocused — which
+            // breaks the 1-9 / arrow / Enter / Esc shortcuts. ForceForeground lifts the
+            // lock. (The earlier tray delay came from a synchronous powershell call in
+            // ProcessInfo, now removed — not from this focus grab.)
+            opening.ForceForeground();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("PanelService: failed to show the panel.", ex);
+            try
+            {
+                opening.Close();
+            }
+            catch
+            {
+                // Window may already be dead; nothing further to do.
+            }
+            if (ReferenceEquals(_panel, opening))
+            {
+                _panel = null;
+            }
+        }
     }
 
     private void OnPanelActionExecuted(IActionProvider provider)

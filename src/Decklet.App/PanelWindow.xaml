@@ -9,13 +9,13 @@
     Title="Decklet Panel"
     Width="Auto" Height="Auto"
     SizeToContent="WidthAndHeight"
+    Opacity="0"
     WindowStyle="None"
     AllowsTransparency="True"
     Background="Transparent"
     Topmost="True"
     ShowInTaskbar="False"
     ResizeMode="NoResize"
-    Deactivated="OnDeactivated"
     PreviewKeyDown="OnPreviewKeyDown">
 
     <Window.Resources>
@@ -45,9 +45,10 @@
                                 <!-- Number badge (1-9) top-right -->
                                 <Border
                                     x:Name="Badge"
-                                    Width="17" Height="17"
-                                    CornerRadius="9"
-                                    Background="{DynamicResource AccentBrush}"
+                                    Width="16" Height="16"
+                                    CornerRadius="8"
+                                    Background="{DynamicResource AccentSoftBrush}"
+                                    ToolTipService.ToolTip="按数字键直接执行"
                                     HorizontalAlignment="Right"
                                     VerticalAlignment="Top"
                                     Margin="0,5,5,0"
@@ -56,7 +57,7 @@
                                         Text="{Binding Index, RelativeSource={RelativeSource TemplatedParent}}"
                                         FontSize="10"
                                         FontWeight="Bold"
-                                        Foreground="{DynamicResource AccentForegroundBrush}"
+                                        Foreground="{DynamicResource AccentHoverBrush}"
                                         HorizontalAlignment="Center"
                                         VerticalAlignment="Center"/>
                                 </Border>
@@ -73,16 +74,17 @@
                                         HorizontalAlignment="Center"
                                         TextAlignment="Center"/>
                                     <TextBlock
+                                        x:Name="PART_Label"
                                         Text="{TemplateBinding Label}"
-                                        FontSize="11"
+                                        FontSize="12"
                                         Foreground="{TemplateBinding Foreground}"
-                                        Opacity="0.85"
+                                        Opacity="0.9"
                                         HorizontalAlignment="Stretch"
                                         TextAlignment="Center"
-                                        TextWrapping="Wrap"
                                         TextTrimming="CharacterEllipsis"
-                                        LineHeight="14"
+                                        LineHeight="15"
                                         LineStackingStrategy="BlockLineHeight"
+                                        MaxHeight="30"
                                         Margin="0,5,0,0"/>
                                 </StackPanel>
                             </Grid>
@@ -134,14 +136,15 @@
         </Style>
     </Window.Resources>
 
-    <!-- Rounded card -->
+    <!-- Rounded card. Opacity is applied to the BACKGROUND BRUSH only (see
+         ApplyBackgroundOpacity in code-behind) — binding Opacity here faded the
+         title and slot text too, wrecking contrast at low settings. -->
     <Border
         x:Name="RootBorder"
         Background="{DynamicResource PanelBackgroundBrush}"
         BorderBrush="{DynamicResource PanelBorderBrush}"
         BorderThickness="1"
         CornerRadius="{DynamicResource PanelCornerRadius}"
-        Opacity="{Binding PanelOpacity}"
         Padding="14"
         MouseLeftButtonDown="OnBorderMouseLeftButtonDown">
 
@@ -150,8 +153,13 @@
         </Border.Effect>
 
         <StackPanel>
-            <!-- Title bar: scene name + process / directory -->
-            <StackPanel Orientation="Horizontal" Margin="2,0,0,10">
+            <!-- Title bar: scene name + process / directory + explicit close button -->
+            <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
                 <TextBlock
                     x:Name="SceneNameText"
                     Text="{Binding SceneName}"
@@ -161,12 +169,26 @@
                     VerticalAlignment="Center"/>
                 <TextBlock
                     x:Name="ProcessNameText"
+                    Grid.Column="1"
                     Text="{Binding ProcessInfo}"
+                    Visibility="{Binding ProcessInfoVisibility}"
                     FontSize="11"
                     Foreground="{DynamicResource PanelSubtleBrush}"
                     VerticalAlignment="Center"
                     Margin="10,0,0,0"/>
-            </StackPanel>
+                <Button
+                    x:Name="CloseButton"
+                    Grid.Column="2"
+                    Style="{DynamicResource GhostButton}"
+                    Content="✕"
+                    FontSize="12"
+                    Width="26" Height="26"
+                    Padding="0"
+                    VerticalAlignment="Center"
+                    AutomationProperties.Name="关闭面板"
+                    ToolTip="关闭 (Esc)"
+                    Click="OnCloseButtonClick"/>
+            </Grid>
 
             <!-- Action slots -->
             <UniformGrid
