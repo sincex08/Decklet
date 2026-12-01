@@ -24,6 +24,13 @@
                             UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
 
+    <Window.Resources>
+        <!-- Implicit combo skin: any ComboBox a plugin drops into its management view
+             picks this up through the tree, so plugins never render the raw Aero2
+             chrome. BasedOn the host's ComboSkin (Themes/Controls.xaml). -->
+        <Style TargetType="ComboBox" BasedOn="{StaticResource ComboSkin}"/>
+    </Window.Resources>
+
     <Border Background="{DynamicResource PageBackgroundBrush}"
             BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1">
         <Grid>

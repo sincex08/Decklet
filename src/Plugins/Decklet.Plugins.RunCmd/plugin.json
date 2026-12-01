@@ -1,0 +1,10 @@
+{
+  "id": "decklet.runcmd",
+  "name": "目录命令",
+  "version": "1.0.0",
+  "author": "Decklet",
+  "description": "在配置好的目录里执行预设命令（如启动 nginx），支持 cmd / PowerShell、保持打开与提权",
+  "minHostVersion": "1.0.0",
+  "permissions": ["process.start", "shell.execute"],
+  "entry": "Decklet.Plugins.RunCmd.dll"
+}

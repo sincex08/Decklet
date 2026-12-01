@@ -6,6 +6,9 @@ using Decklet.Contracts;
 using Decklet.Contracts.Wpf;
 using Decklet.Core;
 
+// The project also references WinForms (clipboard helpers); pin the WPF types here.
+using MessageBox = System.Windows.MessageBox;
+
 namespace Decklet.App;
 
 /// <summary>
@@ -67,6 +70,32 @@ public sealed partial class PluginSettingsWindow : Window
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    /// <summary>
+    /// Intercept every close path (✕ button, Alt+F4, owner close): if the plugin view
+    /// reports unsaved edits, confirm before discarding them. Saving stays an explicit
+    /// plugin action — the shell never guesses the plugin's persistence semantics.
+    /// </summary>
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel) return;
+
+        if (ViewHost.Content is IPluginSettingsDirtyState { IsDirty: true })
+        {
+            var result = MessageBox.Show(
+                this,
+                "有未保存的修改，确定不保存直接关闭吗？",
+                Title,
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (result == MessageBoxResult.No)
+            {
+                e.Cancel = true;
+            }
+        }
+    }
 
     protected override void OnSourceInitialized(EventArgs e)
     {

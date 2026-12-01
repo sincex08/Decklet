@@ -17,4 +17,12 @@ public sealed class PanelSettings
     /// centered in the monitor's work area.
     /// </summary>
     public bool FollowMouse { get; set; } = true;
+
+    /// <summary>
+    /// Global panel button order: a full sequence of action TypeIds. Actions not listed
+    /// (newly installed plugins) are appended after the listed ones in TypeId order; ids
+    /// of actions that no longer exist are ignored. The position of a slot decides the
+    /// number-key shortcut (slots 1-9 map to keys 1-9).
+    /// </summary>
+    public List<string> SlotOrder { get; set; } = new();
 }

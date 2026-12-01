@@ -14,6 +14,7 @@
     <Project Path="src/Plugins/Decklet.Plugins.ViewIp/Decklet.Plugins.ViewIp.csproj" />
     <Project Path="src/Plugins/Decklet.Plugins.Clock/Decklet.Plugins.Clock.csproj" />
     <Project Path="src/Plugins/Decklet.Plugins.Clipboard/Decklet.Plugins.Clipboard.csproj" />
+    <Project Path="src/Plugins/Decklet.Plugins.RunCmd/Decklet.Plugins.RunCmd.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Decklet.Core.Tests/Decklet.Core.Tests.csproj" />

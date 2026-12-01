@@ -1,4 +1,4 @@
-# Builds the three Decklet v2 plugins, stages them as seed plugins under the
+# Builds the four Decklet v2 plugins, stages them as seed plugins under the
 # framework-dependent publish folder, and packs one distributable zip per plugin.
 # Safe to run before build-exe.ps1: missing publish dirs are created on demand.
 
@@ -12,7 +12,8 @@ $distRoot = Join-Path $repoRoot 'plugins-dist'
 $plugins = @(
     @{ Id = 'decklet.viewip';    Project = 'Decklet.Plugins.ViewIp' },
     @{ Id = 'decklet.clock';     Project = 'Decklet.Plugins.Clock' },
-    @{ Id = 'decklet.clipboard'; Project = 'Decklet.Plugins.Clipboard' }
+    @{ Id = 'decklet.clipboard'; Project = 'Decklet.Plugins.Clipboard' },
+    @{ Id = 'decklet.runcmd';    Project = 'Decklet.Plugins.RunCmd' }
 )
 
 New-Item -ItemType Directory -Path $seedRoot -Force | Out-Null

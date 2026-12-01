@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Decklet.Plugins.RunCmd</RootNamespace>
+    <AssemblyName>Decklet.Plugins.RunCmd</AssemblyName>
+    <Description>在指定目录执行预设命令的 Decklet 插件（如启动 nginx）</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Decklet.Contracts\Decklet.Contracts.csproj" />
+    <ProjectReference Include="..\..\Decklet.Contracts.Wpf\Decklet.Contracts.Wpf.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

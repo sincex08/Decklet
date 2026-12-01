@@ -117,6 +117,33 @@ public sealed class PanelService
         return result;
     }
 
+    /// <summary>
+    /// Re-scans the plugin directory and re-registers every plugin. Called after a
+    /// plugin's settings window closes, because its configuration (and therefore the set
+    /// of panel buttons it contributes) may have changed.
+    /// </summary>
+    public void ReloadPlugins() => _pluginHost.Reload();
+
+    /// <summary>
+    /// Panel button order: the ids listed in <see cref="PanelSettings.SlotOrder"/> come
+    /// first (in that order), then any actions the user has not ordered yet — newly
+    /// installed plugins — in TypeId order. Slot position decides the number-key
+    /// shortcut (slots 1-9 map to keys 1-9). Also drives the settings preview card so it
+    /// always matches what the panel will show.
+    /// </summary>
+    public List<IActionProvider> GetOrderedProviders()
+    {
+        var order = CurrentConfig.Panel.SlotOrder;
+        return _pluginHost.ActionProviders.Values
+            .OrderBy(p =>
+            {
+                var index = order.IndexOf(p.Descriptor.TypeId);
+                return index >= 0 ? index : int.MaxValue;
+            })
+            .ThenBy(p => p.Descriptor.TypeId, StringComparer.Ordinal)
+            .ToList();
+    }
+
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
     public void Initialize()
@@ -154,9 +181,7 @@ public sealed class PanelService
         // Refresh settings each time so edits in the settings window take effect.
         Reload();
 
-        var providers = _pluginHost.ActionProviders.Values
-            .OrderBy(p => p.Descriptor.TypeId, StringComparer.Ordinal)
-            .ToList();
+        var providers = GetOrderedProviders();
         if (providers.Count == 0)
         {
             Log.Warn("PanelService: no enabled plugin actions to show.");

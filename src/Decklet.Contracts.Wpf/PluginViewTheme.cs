@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Shapes;
 
 namespace Decklet.Contracts.Wpf;
 
@@ -117,23 +118,104 @@ public static class PluginViewTheme
 
     // ── Buttons ───────────────────────────────────────────────────────────────
 
+    private static Style? _focusVisualStyle;
+
+    /// <summary>
+    /// Rounded accent focus ring matching the host's RoundedFocusVisual (Controls.xaml):
+    /// a 1.5px accent rectangle 8px-radius, drawn 3px outside the focused element. The
+    /// default dotted rectangle looks broken on rounded buttons.
+    /// </summary>
+    public static Style FocusVisual
+    {
+        get
+        {
+            if (_focusVisualStyle is not null)
+            {
+                return _focusVisualStyle;
+            }
+
+            var rectangle = new FrameworkElementFactory(typeof(System.Windows.Shapes.Rectangle));
+            rectangle.SetValue(System.Windows.Shapes.Rectangle.MarginProperty, new Thickness(-3));
+            rectangle.SetValue(System.Windows.Shapes.Rectangle.StrokeThicknessProperty, 1.5);
+            rectangle.SetValue(System.Windows.Shapes.Rectangle.RadiusXProperty, 8d);
+            rectangle.SetValue(System.Windows.Shapes.Rectangle.RadiusYProperty, 8d);
+            rectangle.SetValue(System.Windows.Shapes.Rectangle.SnapsToDevicePixelsProperty, true);
+            rectangle.SetResourceReference(System.Windows.Shapes.Rectangle.StrokeProperty, "AccentBrush");
+
+            var template = new ControlTemplate(typeof(Control)) { VisualTree = rectangle };
+            var style = new Style(typeof(Control));
+            style.Setters.Add(new Setter(Control.TemplateProperty, template));
+            _focusVisualStyle = style;
+            return style;
+        }
+    }
+
     /// <summary>Primary action button (accent background, host-standard shape).</summary>
     public static Button PrimaryButton(string text, Thickness? margin = null)
     {
         var button = new Button
         {
             Content = text,
-            Width = 96,
+            MinWidth = 96,
             Height = 32,
             HorizontalAlignment = HorizontalAlignment.Left,
             Margin = margin ?? new Thickness(0),
             Cursor = System.Windows.Input.Cursors.Hand,
-            BorderThickness = new Thickness(0, 0, 0, 1),
+            // Zero thickness on all edges: the old bottom-only border rendered as a dark
+            // line under the accent fill because BorderBrush was never set.
+            BorderThickness = new Thickness(0),
+            FocusVisualStyle = FocusVisual,
         };
         button.SetResourceReference(TextElement.FontFamilyProperty, "AppFontFamily");
         button.SetResourceReference(TextElement.FontSizeProperty, "FontSizeCaption");
         button.SetResourceReference(Button.BackgroundProperty, "AccentBrush");
         button.SetResourceReference(Button.ForegroundProperty, "AccentForegroundBrush");
         return button;
+    }
+
+    /// <summary>
+    /// Secondary "ghost" action (transparent, subtle border) for destructive or
+    /// auxiliary operations like 删除 / 浏览.
+    /// </summary>
+    public static Button GhostButton(string text, Thickness? margin = null)
+    {
+        var button = new Button
+        {
+            Content = text,
+            Height = 30,
+            Padding = new Thickness(10, 3, 10, 3),
+            Margin = margin ?? new Thickness(0),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            BorderThickness = new Thickness(1),
+            Background = Brushes.Transparent,
+            FocusVisualStyle = FocusVisual,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        button.SetResourceReference(TextElement.FontFamilyProperty, "AppFontFamily");
+        button.SetResourceReference(TextElement.FontSizeProperty, "FontSizeCaption");
+        button.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush");
+        button.SetResourceReference(Control.BorderBrushProperty, "InputStrokeBrush");
+        return button;
+    }
+
+    /// <summary>
+    /// Small combo box for enum-ish choices. The visual chrome comes from the host's
+    /// implicit ComboBox style (based on ComboSkin) that the plugin settings window
+    /// provides; this factory only wires options, size and typography.
+    /// </summary>
+    public static ComboBox ComboBox(IReadOnlyList<string> options, string selected, double width, Thickness? margin = null)
+    {
+        var combo = new ComboBox
+        {
+            Width = width,
+            Height = 30,
+            Margin = margin ?? new Thickness(0),
+            VerticalContentAlignment = VerticalAlignment.Center,
+            ItemsSource = options,
+            SelectedItem = options.Contains(selected) ? selected : options.FirstOrDefault(),
+        };
+        combo.SetResourceReference(TextElement.FontFamilyProperty, "AppFontFamily");
+        combo.SetResourceReference(TextElement.FontSizeProperty, "FontSizeCaption");
+        return combo;
     }
 }

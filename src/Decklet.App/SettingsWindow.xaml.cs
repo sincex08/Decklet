@@ -37,6 +37,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     private readonly PanelService _panelService;
     private readonly ConfigStore _configStore;
     private Settings _settings;
+    private Controls.PanelPreviewCard? _previewCard;
     private bool _suppressEvents;
     private bool? _pendingAutostart;
 
@@ -59,6 +60,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
                 // (true), so a saved "off" rendered as "on" while positioning honoured the
                 // real on-disk value — the exact inversion reported on 2026-12-01.
                 FollowMouse = src.Panel.FollowMouse,
+                SlotOrder = new List<string>(src.Panel.SlotOrder ?? new List<string>()),
             },
         };
 
@@ -252,6 +254,20 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
 
         VersionText.Text = $"v{typeof(SettingsWindow).Assembly.GetName().Version?.ToString(3) ?? "1.0.0"}";
         PluginsPathText.Text = _panelService.PluginsRootDir;
+
+        // Panel preview card: live snapshot of the panel buttons with drag/keyboard
+        // reordering. It mutates the working copy's SlotOrder in place; the order reaches
+        // disk through ApplyChanges → SaveSettings, so 取消 really cancels.
+        _previewCard = new Controls.PanelPreviewCard(
+            _panelService,
+            _settings.Panel,
+            () => StatusText = "面板顺序已调整，点击「保存」后生效。");
+        if (PanelPreviewHost is not null)
+        {
+            PanelPreviewHost.Content = _previewCard;
+        }
+        ColumnsSlider.ValueChanged += (_, _) => _previewCard?.Refresh();
+
         RefreshPlugins();
 
         _suppressEvents = false;
@@ -447,7 +463,9 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     private void RefreshPlugins()
     {
         PluginItems.Clear();
-        foreach (var info in _panelService.LoadedPlugins.OrderBy(p => p.Id, StringComparer.Ordinal))
+        // Show by display name, not by plugin id — the id is a technical detail that can
+        // be localized-agnostic while the name is what the user recognises.
+        foreach (var info in _panelService.LoadedPlugins.OrderBy(p => p.Name, StringComparer.CurrentCulture))
         {
             PluginItems.Add(new PluginItemVm(
                 info,
@@ -464,6 +482,10 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
 
         if (PluginsPathText is not null)
             PluginsPathText.Text = _panelService.PluginsRootDir;
+
+        // The preview snapshot follows the enabled-plugin set (toggling a plugin changes
+        // which buttons the panel will show).
+        _previewCard?.Refresh();
     }
 
     private void OnPluginEnabledToggled(object sender, RoutedEventArgs e)
@@ -528,8 +550,13 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             var window = new PluginSettingsWindow(name, plugin, _panelService.HostServices);
             window.Owner = this;
             window.ShowDialog();
-            // No RefreshPlugins() here: opening/closing a plugin's settings changes nothing
-            // in the list, and the rebuild made every toggle switch visibly flash.
+            // The plugin may have changed its own configuration while its window was open
+            // (e.g. the command list), which changes the panel buttons it contributes.
+            // Reload once so the panel — and this window's card data (action counts /
+            // errors) — reflect the new state. RefreshPlugins() is safe here: the dialog
+            // is already closed, so there is no visible toggle flashing.
+            _panelService.ReloadPlugins();
+            RefreshPlugins();
         }
         catch (Exception ex)
         {
