@@ -3,8 +3,14 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using System.Windows.Controls;
 using Decklet.App.Services;
 using Decklet.Core;
+
+// WinForms still ships its own (obsolete) ContextMenu/MenuItem — pin the WPF ones.
+using ContextMenu = System.Windows.Controls.ContextMenu;
+using MenuItem = System.Windows.Controls.MenuItem;
+using Style = System.Windows.Style;
 
 namespace Decklet.App;
 
@@ -33,7 +39,7 @@ internal sealed class AppShell : IDisposable
     private readonly PanelService _panelService;
 
     private NotifyIcon? _tray;
-    private ContextMenuStrip? _menu;
+    private ContextMenu? _trayMenu;
     private Icon? _icon;
 
     public event Action? HotkeyPressed;
@@ -135,14 +141,13 @@ internal sealed class AppShell : IDisposable
     {
         _icon = LoadAppIcon();
 
-        _menu = BuildMenu();
+        _trayMenu = BuildMenu();
 
         _tray = new NotifyIcon
         {
             Icon = _icon,
             Text = "Decklet",              // max 63 chars for NotifyIcon
             Visible = true,
-            ContextMenuStrip = _menu,
         };
 
         _tray.MouseClick += OnTrayMouseClick;
@@ -153,30 +158,41 @@ internal sealed class AppShell : IDisposable
         Log.Info($"AppShell: NotifyIcon visible={_tray.Visible}, iconSize={( _icon is null ? "null" : $"{_icon.Width}x{_icon.Height}" )}");
     }
 
-    private ContextMenuStrip BuildMenu()
+    /// <summary>
+    /// Builds the tray right-click menu as a WPF ContextMenu styled with the app's
+    /// theme resources (TrayContextMenu / TrayMenuItem in Themes/Controls.xaml) so it
+    /// follows light/dark like every other surface — the old WinForms ContextMenuStrip
+    /// was permanently white regardless of theme.
+    /// </summary>
+    private ContextMenu BuildMenu()
     {
-        var menu = new ContextMenuStrip
-        {
-            ShowImageMargin = false,
-            Font = new Font("Microsoft YaHei UI", 9F),
-        };
-
-        var settings = new ToolStripMenuItem("设置...") { Padding = new Padding(0, 4, 0, 4) };
-        settings.Click += (_, _) => Dispatch(() => SettingsRequested?.Invoke());
-
-        var reload = new ToolStripMenuItem("重新加载") { Padding = new Padding(0, 4, 0, 4) };
-        reload.Click += (_, _) => Dispatch(() => ReloadRequested?.Invoke());
-
-        var exit = new ToolStripMenuItem("退出") { Padding = new Padding(0, 4, 0, 4) };
-        exit.Click += (_, _) => Dispatch(() => ExitRequested?.Invoke());
-
-        menu.Items.Add(settings);
-        menu.Items.Add(reload);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(exit);
-
+        var menu = new ContextMenu { Style = TrayStyle("TrayContextMenu") };
+        menu.Items.Add(TrayItem("⚙", "设置...", () => SettingsRequested?.Invoke()));
+        menu.Items.Add(TrayItem("🔄", "重新加载", () => ReloadRequested?.Invoke()));
+        menu.Items.Add(new Separator { Style = TrayStyle("TrayMenuSeparator") });
+        menu.Items.Add(TrayItem("⏻", "退出", () => ExitRequested?.Invoke()));
         return menu;
     }
+
+    private MenuItem TrayItem(string icon, string header, Action action)
+    {
+        var item = new MenuItem { Header = header, Tag = icon, Style = TrayStyle("TrayMenuItem") };
+        System.Windows.Automation.AutomationProperties.SetName(item, header);
+        item.Click += (_, _) =>
+        {
+            // Drop the low-level mouse hook BEFORE the action runs. A LL-hook callback
+            // must return immediately; if the action blocks this (UI) thread — the
+            // plugin reload easily takes seconds — every system-wide mouse move stalls
+            // on the hook and the pointer janks across the whole desktop.
+            _trayMenu!.Closed -= OnTrayMenuClosed;
+            RemoveOutsideClickGuard();
+            action();
+        };
+        return item;
+    }
+
+    private static Style? TrayStyle(string key)
+        => System.Windows.Application.Current?.TryFindResource(key) as Style;
 
     private void OnTrayMouseClick(object? sender, MouseEventArgs e)
     {
@@ -189,6 +205,156 @@ internal sealed class AppShell : IDisposable
             // focus grabbing is fast on this path as well.
             Dispatch(() => _panelService.Toggle());
         }
+        else if (e.Button == MouseButtons.Right)
+        {
+            Dispatch(OpenTrayMenu);
+        }
+    }
+
+    private void OpenTrayMenu()
+    {
+        _trayMenu ??= BuildMenu();
+
+        // Second right-click while open (or right-click right after an outside-click
+        // close): toggle it away instead of reopening.
+        if (_trayMenu.IsOpen)
+        {
+            _trayMenu.IsOpen = false;
+            return;
+        }
+
+        if ((DateTime.UtcNow - _menuClosedAtUtc).TotalMilliseconds < 400)
+        {
+            // The outside-click guard just closed the menu because the user clicked the
+            // tray icon again; the same right-click now reaches us as MouseClick. Don't
+            // bounce the menu straight back open.
+            return;
+        }
+
+        _trayMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        _trayMenu.IsOpen = true;
+        _trayMenu.Closed += OnTrayMenuClosed;
+        InstallOutsideClickGuard();
+    }
+
+    private void OnTrayMenuClosed(object? sender, System.Windows.RoutedEventArgs e)
+    {
+        _trayMenu!.Closed -= OnTrayMenuClosed;
+        RemoveOutsideClickGuard();
+    }
+
+    // ── Outside-click guard for the tray menu ─────────────────────────────────
+    //
+    // A ContextMenu opened programmatically (no placement target, no owner window)
+    // only auto-closes on clicks that WPF's own capture machinery sees; clicks into
+    // other applications' windows (taskbar, IDE, browser) never reach it, so the menu
+    // used to stay open until an item was chosen. While the menu is open we install a
+    // low-level mouse hook and close it ourselves on any button-down outside its
+    // bounds — the same contract every native context menu honours.
+
+    private IntPtr _mouseHook;
+    private HOOKPROC? _mouseHookProc;
+    private DateTime _menuClosedAtUtc = DateTime.MinValue;
+
+    private const int WH_MOUSE_LL = 14;
+    private const int WM_LBUTTONDOWN = 0x0201;
+    private const int WM_RBUTTONDOWN = 0x0204;
+
+    private delegate IntPtr HOOKPROC(int code, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSLLHOOKSTRUCT
+    {
+        public int X;
+        public int Y;
+        public uint MouseData;
+        public uint Flags;
+        public uint Time;
+        public IntPtr ExtraInfo;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, HOOKPROC lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    private void InstallOutsideClickGuard()
+    {
+        if (_mouseHook != IntPtr.Zero)
+        {
+            return;
+        }
+
+        _mouseHookProc = TrayMenuMouseHook;
+        _mouseHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseHookProc, GetModuleHandle(null), 0);
+        if (_mouseHook == IntPtr.Zero)
+        {
+            Log.Warn("AppShell: could not install tray menu outside-click guard.");
+        }
+    }
+
+    private void RemoveOutsideClickGuard()
+    {
+        if (_mouseHook == IntPtr.Zero)
+        {
+            return;
+        }
+
+        UnhookWindowsHookEx(_mouseHook);
+        _mouseHook = IntPtr.Zero;
+        _mouseHookProc = null;
+    }
+
+    private IntPtr TrayMenuMouseHook(int code, IntPtr wParam, IntPtr lParam)
+    {
+        if (code >= 0)
+        {
+            var message = wParam.ToInt32();
+            if (message is WM_LBUTTONDOWN or WM_RBUTTONDOWN)
+            {
+                var info = System.Runtime.InteropServices.Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                Dispatch(() =>
+                {
+                    if (_trayMenu is not { IsOpen: true })
+                    {
+                        return;
+                    }
+
+                    if (!IsPointOverTrayMenu(info.X, info.Y))
+                    {
+                        _menuClosedAtUtc = DateTime.UtcNow;
+                        _trayMenu.IsOpen = false;
+                    }
+                });
+            }
+        }
+
+        return CallNextHookEx(_mouseHook, code, wParam, lParam);
+    }
+
+    private bool IsPointOverTrayMenu(int x, int y)
+    {
+        if (_trayMenu is null)
+        {
+            return false;
+        }
+
+        var source = System.Windows.PresentationSource.FromVisual(_trayMenu);
+        if (source?.CompositionTarget is null)
+        {
+            return false;
+        }
+
+        var topLeft = _trayMenu.PointToScreen(new System.Windows.Point(0, 0));
+        var scale = source.CompositionTarget.TransformToDevice;
+        var width = _trayMenu.ActualWidth * scale.M11;
+        var height = _trayMenu.ActualHeight * scale.M22;
+        return x >= topLeft.X && x <= topLeft.X + width
+            && y >= topLeft.Y && y <= topLeft.Y + height;
     }
 
     /// <summary>
@@ -327,8 +493,8 @@ internal sealed class AppShell : IDisposable
                 _tray = null;
             }
 
-            _menu?.Dispose();
-            _menu = null;
+            _trayMenu = null;
+            RemoveOutsideClickGuard();
 
             _icon?.Dispose();
             _icon = null;

@@ -94,18 +94,40 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private bool _reloadingPlugins;
+
     private void OnReloadRequested()
     {
-        try
+        // PluginHost.Reload() unloads collectible ALCs and forces several full GC
+        // rounds — seconds of work. Never run that on the UI thread: it freezes the
+        // whole app and (with the tray menu's low-level mouse hook active) janks the
+        // system-wide pointer. Background it, then refresh config on the dispatcher.
+        if (_pluginHost is null || _panelService is null)
         {
-            _pluginHost?.Reload();
-            _panelService?.Reload();
-            Log.Info("Reloaded plugins + config.");
+            return;
         }
-        catch (Exception ex)
+
+        if (_reloadingPlugins)
         {
-            Log.Error("Reload failed.", ex);
+            Log.Info("Reload already in progress — ignored.");
+            return;
         }
+
+        _reloadingPlugins = true;
+        Log.Info("Reloading plugins…");
+        Task.Run(() => _pluginHost.Reload())
+            .ContinueWith(t =>
+            {
+                _reloadingPlugins = false;
+                if (t.IsFaulted)
+                {
+                    Log.Error("Reload failed.", t.Exception);
+                    return;
+                }
+
+                _panelService.Reload();
+                Log.Info("Reloaded plugins + config.");
+            }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void OnExitRequested()

@@ -134,7 +134,23 @@ public sealed class PanelService
     public List<IActionProvider> GetOrderedProviders()
     {
         var order = CurrentConfig.Panel.SlotOrder;
-        return _pluginHost.ActionProviders.Values
+
+        // A background reload (after closing a plugin settings window) swaps the provider
+        // set while the UI stays responsive; a hotkey toggle arriving mid-reload would
+        // otherwise throw on enumeration. Treat that instant as "no actions" — the next
+        // toggle sees the rebuilt set.
+        IActionProvider[] snapshot;
+        try
+        {
+            snapshot = _pluginHost.ActionProviders.Values.ToArray();
+        }
+        catch (InvalidOperationException)
+        {
+            Log.Warn("PanelService: provider set changed during read (reload in progress).");
+            return [];
+        }
+
+        return snapshot
             .OrderBy(p =>
             {
                 var index = order.IndexOf(p.Descriptor.TypeId);
@@ -339,51 +355,28 @@ public sealed class PanelService
 
         public Task ShowNotificationAsync(string title, string message)
         {
-            return Task.Run(() =>
-                System.Windows.Forms.MessageBox.Show(
-                    message, title,
-                    System.Windows.Forms.MessageBoxButtons.OK,
-                    System.Windows.Forms.MessageBoxIcon.Information,
-                    System.Windows.Forms.MessageBoxDefaultButton.Button1,
-                    System.Windows.Forms.MessageBoxOptions.DefaultDesktopOnly));
+            // Themed card dialog on the UI thread (replaces the old WinForms MessageBox
+            // that ran on a throwaway background thread and ignored the app theme).
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is null)
+            {
+                return Task.CompletedTask;
+            }
+
+            return dispatcher.InvokeAsync(() =>
+                Decklet.App.Controls.ThemedMessageBox.Inform(null, title, message)).Task;
         }
 
         public Task<string?> ShowInputDialogAsync(string title, string? defaultValue = null)
         {
-            return Task.Run(() =>
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is null)
             {
-                using var form = new System.Windows.Forms.Form
-                {
-                    Text = title,
-                    Width = 440,
-                    Height = 180,
-                    StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen,
-                    FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog,
-                    MaximizeBox = false,
-                    MinimizeBox = false,
-                    ShowInTaskbar = false,
-                };
-                var textBox = new System.Windows.Forms.TextBox
-                {
-                    Left = 12, Top = 12, Width = 400, Text = defaultValue ?? string.Empty,
-                };
-                var ok = new System.Windows.Forms.Button
-                {
-                    Text = "OK", DialogResult = System.Windows.Forms.DialogResult.OK,
-                    Left = 240, Top = 55, Width = 80,
-                };
-                var cancel = new System.Windows.Forms.Button
-                {
-                    Text = "取消", DialogResult = System.Windows.Forms.DialogResult.Cancel,
-                    Left = 332, Top = 55, Width = 80,
-                };
-                form.Controls.Add(textBox);
-                form.Controls.Add(ok);
-                form.Controls.Add(cancel);
-                form.AcceptButton = ok;
-                form.CancelButton = cancel;
-                return form.ShowDialog() == System.Windows.Forms.DialogResult.OK ? textBox.Text : null;
-            });
+                return Task.FromResult<string?>(null);
+            }
+
+            return dispatcher.InvokeAsync(() =>
+                Decklet.App.Controls.ThemedInputDialog.Show(null, title, defaultValue)).Task;
         }
 
         private static void RunSta(Action action)

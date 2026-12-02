@@ -5,15 +5,19 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using Decklet.Contracts;
 using Decklet.App.Services;
 
 // The project also references WinForms; pin the WPF types.
 using UserControl = System.Windows.Controls.UserControl;
+using UniformGrid = System.Windows.Controls.Primitives.UniformGrid;
+using Button = System.Windows.Controls.Button;
+using Orientation = System.Windows.Controls.Orientation;
+using Brushes = System.Windows.Media.Brushes;
 using Brush = System.Windows.Media.Brush;
 using Point = System.Windows.Point;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
-using Orientation = System.Windows.Controls.Orientation;
 using FontFamily = System.Windows.Media.FontFamily;
 using Cursors = System.Windows.Input.Cursors;
 using Application = System.Windows.Application;
@@ -22,21 +26,27 @@ using HorizontalAlignment = System.Windows.HorizontalAlignment;
 namespace Decklet.App.Controls;
 
 /// <summary>
-/// "面板预览" card for the plugins settings page: renders a live snapshot of the panel
-/// buttons in their current order (position = number-key shortcut for slots 1-9) and
-/// lets the user reorder them — by dragging a button onto another, or with Alt+Left /
-/// Alt+Right on a focused slot. The order lives in <see cref="PanelSettings.SlotOrder"/>
-/// (the settings window's working copy) and reaches disk through the regular footer
-/// 保存 button, so 取消 really cancels.
+/// "面板预览" card for the plugins settings page: a faithful miniature of the real panel
+/// window — same container (themed backdrop, rounded border, drop shadow, title row with
+/// the close button), same UniformGrid layout and slot metrics (16px number badge on
+/// slots 1-9, 21px icon, trimming label), and the same background-only opacity trick as
+/// <see cref="Decklet.App.PanelWindow"/>. Column count, button size and opacity come
+/// live from the working <see cref="PanelSettings"/> copy, so the appearance sliders on
+/// the general page restyle this preview instantly.
+///
+/// Reordering happens against the WORKING copy's SlotOrder (not the saved config) —
+/// dragging reflows the grid in real time and only reaches disk through the regular
+/// footer 保存 button, so 取消 really cancels.
 /// </summary>
 public sealed class PanelPreviewCard : UserControl
 {
-    private const double SlotSize = 64;
-
     private readonly PanelService _panelService;
     private readonly PanelSettings _workingPanel;
     private readonly Action _notifyEdited;
-    private readonly WrapPanel _slots;
+    private readonly Border _panelFrame;
+    private readonly DropShadowEffect _frameShadow;
+    private readonly UniformGrid _slots;
+    private readonly TextBlock _emptyText;
 
     public PanelPreviewCard(PanelService panelService, PanelSettings workingPanel, Action notifyEdited)
     {
@@ -44,12 +54,82 @@ public sealed class PanelPreviewCard : UserControl
         _workingPanel = workingPanel;
         _notifyEdited = notifyEdited;
 
-        _slots = new WrapPanel
+        // The real panel lays slots out in a UniformGrid (PanelWindow.xaml SlotsGrid);
+        // mirroring it keeps the preview geometry identical, including live reflow.
+        _slots = new UniformGrid { Margin = new Thickness(0) };
+        _emptyText = new TextBlock
         {
-            Orientation = Orientation.Horizontal,
-            ItemHeight = SlotSize + 8,
-            ItemWidth = SlotSize + 8,
-            Margin = new Thickness(0, 10, 0, 2),
+            Text = "当前没有启用的插件动作。",
+            FontSize = 12,
+            Margin = new Thickness(0, 4, 0, 0),
+            Foreground = ThemedBrush("PanelSubtleBrush") ?? ThemedBrush("TextTertiaryBrush"),
+        };
+
+        // Title row mirrors the real panel: "Decklet" + subtle info + decorative ✕.
+        var titleRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var title = new TextBlock
+        {
+            Text = "Decklet",
+            FontSize = 13,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = ThemedBrush("PanelForegroundBrush"),
+        };
+        var subtitle = new TextBlock
+        {
+            Text = "面板预览",
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10, 0, 0, 0),
+            Foreground = ThemedBrush("PanelSubtleBrush"),
+        };
+        Grid.SetColumn(title, 0);
+        Grid.SetColumn(subtitle, 1);
+        var closeButton = new Button
+        {
+            Content = "✕",
+            FontSize = 12,
+            Width = 26,
+            Height = 26,
+            Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Style = TryFindStyle("GhostButton"),
+            IsHitTestVisible = false, // decorative — the real close button lives on the panel
+            ToolTip = "实际面板上的关闭按钮（Esc 也可关闭）",
+        };
+        Grid.SetColumn(closeButton, 2);
+        titleRow.Children.Add(title);
+        titleRow.Children.Add(subtitle);
+        titleRow.Children.Add(closeButton);
+
+        var content = new StackPanel();
+        content.Children.Add(titleRow);
+        content.Children.Add(_slots);
+        content.Children.Add(_emptyText);
+
+        // Container mirrors PanelWindow's RootBorder: themed backdrop, 1px border,
+        // themed corner radius, 14px padding, drop shadow — sized to its content.
+        _frameShadow = new DropShadowEffect
+        {
+            BlurRadius = 28,
+            ShadowDepth = 6,
+            Direction = 270,
+            Opacity = 0.22,
+            Color = Colors.Black,
+        };
+        _panelFrame = new Border
+        {
+            BorderBrush = ThemedBrush("PanelBorderBrush"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(14),
+            CornerRadius = ThemedCornerRadius("PanelCornerRadius"),
+            Effect = _frameShadow,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = content,
+            Margin = new Thickness(0, 10, 4, 4),
         };
 
         var root = new StackPanel();
@@ -62,13 +142,13 @@ public sealed class PanelPreviewCard : UserControl
         });
         root.Children.Add(new TextBlock
         {
-            Text = "面板按钮的当前顺序。位置决定数字键 1–9 的快捷键映射——拖动按钮调整顺序（或选中后 Alt+←/→），随下方「保存」生效。",
+            Text = "与实际面板同容器、同尺寸、同主题：列数 / 按钮大小 / 不透明度随「通用设置」实时变化；位置决定数字键 1–9 的快捷键映射。按住按钮拖到目标位即时重排（或选中后 Alt+←/→），随下方「保存」生效。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 4, 0, 0),
             Foreground = ThemedBrush("TextTertiaryBrush"),
         });
-        root.Children.Add(_slots);
+        root.Children.Add(_panelFrame);
 
         Content = new Border
         {
@@ -78,112 +158,166 @@ public sealed class PanelPreviewCard : UserControl
             Child = root,
         };
 
+        // Drag lives on the card (not on individual slots): the slots are rebuilt on
+        // every live reflow, so per-slot handlers would die mid-drag.
+        MouseMove += OnRootMouseMove;
+        MouseLeftButtonUp += OnRootMouseUp;
+        LostMouseCapture += (_, _) => CleanupDrag();
+
         Refresh();
     }
 
-    /// <summary>Rebuild the snapshot. Call when plugins change or panel size changes.</summary>
+    /// <summary>Slot edge length follows the live panel button size (same as the panel).</summary>
+    private double SlotSize => Math.Max(48, _workingPanel.ButtonSize);
+
+    /// <summary>
+    /// Enabled providers ordered by the WORKING copy's SlotOrder (not the saved config —
+    /// that is what the real panel reads after 保存). Unlisted actions fall back to
+    /// TypeId order at the tail; ids of gone actions are ignored.
+    /// </summary>
+    private List<IActionProvider> GetWorkingProviders()
+    {
+        var order = _workingPanel.SlotOrder ?? new List<string>();
+        return _panelService.ActionProviders.Values
+            .OrderBy(p =>
+            {
+                var i = order.IndexOf(p.Descriptor.TypeId);
+                return i >= 0 ? i : int.MaxValue;
+            })
+            .ThenBy(p => p.Descriptor.TypeId, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>Rebuild the snapshot. Call when plugins change or appearance changes.</summary>
     public void Refresh()
     {
-        _slots.Children.Clear();
-        var providers = _panelService.GetOrderedProviders();
-        for (var i = 0; i < providers.Count; i++)
+        // Same trick as PanelWindow.ApplyBackgroundOpacity: fade the backdrop brush only,
+        // so title/slot text keeps full contrast at low opacity settings.
+        if (ThemedBrush("PanelBackgroundBrush") is { } backdrop)
         {
-            _slots.Children.Add(BuildSlot(providers[i], i, providers.Count));
+            var faded = backdrop.Clone();
+            faded.Opacity = Math.Clamp(_workingPanel.Opacity, 0.4, 1.0);
+            _panelFrame.Background = faded;
         }
 
-        if (providers.Count == 0)
+        if (_panelFrame.Effect is DropShadowEffect shadow)
         {
-            _slots.Children.Add(new TextBlock
-            {
-                Text = "当前没有启用的插件动作。",
-                FontSize = 12,
-                Margin = new Thickness(0, 8, 0, 0),
-                Foreground = ThemedBrush("TextTertiaryBrush"),
-            });
+            shadow.Opacity = 0.22 * Math.Clamp(_workingPanel.Opacity, 0.4, 1.0);
+        }
+
+        _slots.Columns = Math.Max(1, _workingPanel.Columns);
+        _slots.Children.Clear();
+
+        var providers = GetWorkingProviders();
+        for (var i = 0; i < providers.Count; i++)
+        {
+            _slots.Children.Add(BuildSlot(providers[i], i));
+        }
+
+        var hasActions = providers.Count > 0;
+        _slots.Visibility = hasActions ? Visibility.Visible : Visibility.Collapsed;
+        _emptyText.Visibility = hasActions ? Visibility.Collapsed : Visibility.Visible;
+
+        if (_dragStarted)
+        {
+            ApplyDragVisual();
         }
     }
 
-    // ── Slot visuals ──────────────────────────────────────────────────────────
+    // ── Slot visuals (mirrors the SlotButton template in PanelWindow.xaml) ────
 
-    private Border BuildSlot(IActionProvider provider, int index, int count)
+    private Border BuildSlot(IActionProvider provider, int index)
     {
         var descriptor = provider.Descriptor;
+        var size = SlotSize;
+        var foreground = ThemedBrush("PanelForegroundBrush") ?? ThemedBrush("TextPrimaryBrush");
 
         var icon = new TextBlock
         {
             Text = descriptor.Icon ?? "🧩",
             FontSize = 21,
             HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            Foreground = foreground,
             FontFamily = new FontFamily("Segoe UI Emoji, Segoe UI Symbol, Segoe UI"),
         };
 
         var label = new TextBlock
         {
             Text = descriptor.DisplayName,
-            FontSize = 11,
-            TextTrimming = TextTrimming.CharacterEllipsis,
+            FontSize = 12,
+            Opacity = 0.9,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             TextAlignment = TextAlignment.Center,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            MaxHeight = 28,
-            LineHeight = 13,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            LineHeight = 15,
             LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
-            Foreground = ThemedBrush("TextPrimaryBrush"),
+            MaxHeight = 30,
+            Margin = new Thickness(0, 5, 0, 0),
+            Foreground = foreground,
         };
 
+        // Number badge only for slots 1-9 (keys 1-9 exist only there) — top-right,
+        // exactly like the real panel.
+        var badgeVisible = index < 9;
         var badge = new Border
         {
             Width = 16,
             Height = 16,
             CornerRadius = new CornerRadius(8),
             Background = ThemedBrush("AccentSoftBrush"),
-            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 5, 5, 0),
+            Visibility = badgeVisible ? Visibility.Visible : Visibility.Collapsed,
             Child = new TextBlock
             {
                 Text = (index + 1).ToString(),
                 FontSize = 10,
-                FontWeight = FontWeights.SemiBold,
+                FontWeight = FontWeights.Bold,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = ThemedBrush("AccentHoverBrush") ?? ThemedBrush("AccentBrush"),
             },
         };
 
-        var grid = new Grid { Margin = new Thickness(6, 4, 6, 2) };
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(icon, 0);
-        Grid.SetRow(label, 1);
-        grid.Children.Add(icon);
-        grid.Children.Add(label);
+        var slotContent = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 6, 0),
+            Orientation = Orientation.Vertical,
+        };
+        slotContent.Children.Add(icon);
+        slotContent.Children.Add(label);
 
         var slot = new Border
         {
-            Width = SlotSize,
-            Height = SlotSize,
-            CornerRadius = new CornerRadius(8),
+            Width = size,
+            Height = size,
+            Margin = new Thickness(4),
+            CornerRadius = new CornerRadius(12),
             Background = ThemedBrush("PanelSlotBrush") ?? ThemedBrush("InputBackgroundBrush"),
-            BorderBrush = ThemedBrush("PanelBorderBrush") ?? ThemedBrush("CardStrokeBrush"),
+            BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(4, 2, 4, 2),
             Child = new Grid(),
             Cursor = Cursors.Hand,
             Focusable = true,
             FocusVisualStyle = TryFindStyle("RoundedFocusVisual"),
             Tag = index,
-            ToolTip = $"{index + 1}. {descriptor.DisplayName}\n拖动到其他按钮上可调整顺序",
+            ToolTip = $"{index + 1}. {descriptor.DisplayName}\n按住拖到目标位即时重排",
         };
-        ((Grid)slot.Child).Children.Add(grid);
+        ((Grid)slot.Child).Children.Add(slotContent);
         ((Grid)slot.Child).Children.Add(badge);
 
         slot.MouseLeftButtonDown += (_, e) =>
         {
-            if (e.ChangedButton != MouseButton.Left)
+            if (e.ChangedButton != MouseButton.Left || (int)slot.Tag >= SlotCount())
             {
                 return;
             }
 
-            BeginDrag(slot, index);
+            BeginDrag((int)slot.Tag);
             e.Handled = true;
         };
         slot.PreviewKeyDown += (_, e) =>
@@ -208,136 +342,154 @@ public sealed class PanelPreviewCard : UserControl
         return slot;
     }
 
+    private int SlotCount() => GetWorkingProviders().Count;
+
     private static Style? TryFindStyle(string key) => Application.Current?.TryFindResource(key) as Style;
 
     private static Brush? ThemedBrush(string key) => Application.Current?.TryFindResource(key) as Brush;
 
-    // ── Drag / reorder ────────────────────────────────────────────────────────
+    private static CornerRadius ThemedCornerRadius(string key)
+        => Application.Current?.TryFindResource(key) is CornerRadius radius ? radius : new CornerRadius(14);
 
-    private Border? _dragSource;
-    private Border? _dragTarget;
+    // ── Drag with live reflow ─────────────────────────────────────────────────
+    //
+    // The dragged slot follows the pointer and the grid reflows around it in real time:
+    // as soon as the pointer enters another slot, the dragged item moves there and the
+    // grid repaints. The card (this UserControl) owns the mouse capture, because
+    // Refresh() recreates the slot elements on every reflow.
+
+    private int _dragIndex = -1;
+    private bool _dragStarted;
+    private bool _movedDuringDrag;
     private Point _dragStart;
-    private bool _dragging;
 
-    private void BeginDrag(Border slot, int index)
+    private void BeginDrag(int index)
     {
-        _dragSource = slot;
-        _dragTarget = null;
+        _dragIndex = index;
+        _dragStarted = false;
+        _movedDuringDrag = false;
         _dragStart = Mouse.GetPosition(_slots);
-        _dragging = false;
-        slot.MouseMove += OnDragMove;
-        slot.MouseUp += OnDragEnd;
+        CaptureMouse();
     }
 
-    private void OnDragMove(object sender, MouseEventArgs e)
+    private void OnRootMouseMove(object sender, MouseEventArgs e)
     {
-        if (_dragSource is null || e.LeftButton != MouseButtonState.Pressed)
+        if (_dragIndex < 0)
         {
-            FinishDrag();
+            return;
+        }
+
+        if (Mouse.LeftButton != MouseButtonState.Pressed)
+        {
+            EndDrag();
             return;
         }
 
         var position = Mouse.GetPosition(_slots);
-        if (!_dragging)
+        if (!_dragStarted)
         {
             var delta = position - _dragStart;
-            if (Math.Abs(delta.X) < 6 && Math.Abs(delta.Y) < 6)
+            if (Math.Abs(delta.X) < 5 && Math.Abs(delta.Y) < 5)
             {
                 return;
             }
 
-            _dragging = true;
-            _dragSource.Opacity = 0.45;
-            _dragSource.CaptureMouse();
+            _dragStarted = true;
+            ApplyDragVisual();
+            return;
         }
 
-        var target = HitTestSlot(position);
-        if (!ReferenceEquals(target, _dragTarget))
+        var target = HitTestSlotIndex(position);
+        if (target >= 0 && target != _dragIndex)
         {
-            SetTargetHighlight(_dragTarget, active: false);
-            SetTargetHighlight(target, active: true);
-            _dragTarget = target;
+            MoveSlot(_dragIndex, target, notify: false, focus: false);
+            _movedDuringDrag = true;
+            _dragIndex = target;
+            ApplyDragVisual();
         }
     }
 
-    private void OnDragEnd(object sender, MouseEventArgs e) => FinishDrag();
-
-    private void FinishDrag()
+    private void OnRootMouseUp(object sender, MouseButtonEventArgs e)
     {
-        if (_dragSource is null)
+        if (_dragIndex < 0)
         {
             return;
         }
 
-        var source = _dragSource;
-        var target = _dragTarget;
-
-        source.MouseMove -= OnDragMove;
-        source.MouseUp -= OnDragEnd;
-        source.Opacity = 1d;
-        if (source.IsMouseCaptured)
+        if (_dragStarted)
         {
-            source.ReleaseMouseCapture();
+            if (_movedDuringDrag)
+            {
+                _notifyEdited();
+            }
+            EndDrag();
         }
-
-        SetTargetHighlight(target, active: false);
-
-        if (_dragging && target is not null && !ReferenceEquals(source, target))
+        else
         {
-            var from = (int)source.Tag;
-            var to = (int)target.Tag;
-            MoveSlot(from, to);
+            // Plain click without movement: silently abandon the pending drag.
+            CleanupDrag();
         }
-        else if (_dragging)
-        {
-            // No valid target: repaint to clear the half-transparent state cleanly.
-            Refresh();
-        }
-
-        _dragSource = null;
-        _dragTarget = null;
-        _dragging = false;
     }
 
-    private Border? HitTestSlot(Point position)
+    private void ApplyDragVisual()
     {
-        foreach (var child in _slots.Children)
+        for (var i = 0; i < _slots.Children.Count; i++)
         {
-            if (child is Border slot && IsOver(slot, position))
+            if (_slots.Children[i] is Border slot)
             {
-                return slot;
+                slot.Opacity = i == _dragIndex ? 0.4 : 1.0;
+            }
+        }
+    }
+
+    private void EndDrag()
+    {
+        if (_dragIndex < 0)
+        {
+            return;
+        }
+
+        CleanupDrag();
+        Refresh(); // clear the half-transparent state cleanly
+    }
+
+    private void CleanupDrag()
+    {
+        if (IsMouseCaptured)
+        {
+            ReleaseMouseCapture();
+        }
+        _dragIndex = -1;
+        _dragStarted = false;
+        _movedDuringDrag = false;
+    }
+
+    private int HitTestSlotIndex(Point position)
+    {
+        for (var i = 0; i < _slots.Children.Count; i++)
+        {
+            if (_slots.Children[i] is Border slot && IsOver(slot, position))
+            {
+                return (int)slot.Tag;
             }
         }
 
-        return null;
+        return -1;
     }
 
     private bool IsOver(Border slot, Point position)
     {
-        // Translate the slot origin into the wrap panel's coordinate space — the same
-        // space Mouse.GetPosition(_slots) reports during the drag.
+        // Translate the slot origin into the grid's coordinate space — the same space
+        // Mouse.GetPosition(_slots) reports during the drag.
         var topLeft = slot.TranslatePoint(new Point(0, 0), _slots);
         return position.X >= topLeft.X && position.X <= topLeft.X + slot.ActualWidth
             && position.Y >= topLeft.Y && position.Y <= topLeft.Y + slot.ActualHeight;
     }
 
-    private static void SetTargetHighlight(Border? slot, bool active)
+    /// <summary>Move the slot at <paramref name="from"/> to <paramref name="to"/> (clamped) and update the working copy.</summary>
+    private void MoveSlot(int from, int to, bool notify = true, bool focus = true)
     {
-        if (slot is null)
-        {
-            return;
-        }
-
-        slot.BorderBrush = active
-            ? ThemedBrush("AccentBrush")!
-            : ThemedBrush("PanelBorderBrush") ?? ThemedBrush("CardStrokeBrush")!;
-        slot.BorderThickness = new Thickness(active ? 2 : 1);
-    }
-
-    /// <summary>Move the slot at <paramref name="from"/> to <paramref name="to"/> (clamped) and persist to the working copy.</summary>
-    private void MoveSlot(int from, int to)
-    {
-        var providers = _panelService.GetOrderedProviders();
+        var providers = GetWorkingProviders();
         var count = providers.Count;
         if (from < 0 || from >= count || to < 0 || to >= count || from == to)
         {
@@ -349,14 +501,16 @@ public sealed class PanelPreviewCard : UserControl
         typeIds.RemoveAt(from);
         typeIds.Insert(to, moved);
 
-        // Keep unspecified actions (if any) at the tail: rebuild the full physical order
-        // as the authoritative SlotOrder so the saved list stays a complete sequence.
+        // Write the full physical order as the authoritative SlotOrder so the saved
+        // list stays a complete sequence (unlisted actions would otherwise drift).
         _workingPanel.SlotOrder = typeIds;
-        _notifyEdited();
+        if (notify)
+        {
+            _notifyEdited();
+        }
         Refresh();
 
-        // Move keyboard focus to the moved slot so Alt+arrows keep working in place.
-        if (to < _slots.Children.Count && _slots.Children[to] is Border slot)
+        if (focus && to < _slots.Children.Count && _slots.Children[to] is Border slot)
         {
             slot.Focus();
         }

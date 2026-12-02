@@ -20,10 +20,16 @@ public sealed partial class PluginSettingsWindow : Window
 {
     private readonly IDeckletPlugin _plugin;
 
+    /// <summary>The plugin-provided settings view (or fallback content) the host may inspect after close.</summary>
+    public object? SettingsContent => ViewHost.Content;
+
     public PluginSettingsWindow(string pluginName, IDeckletPlugin plugin, IHostServices hostServices)
     {
         _plugin = plugin;
         Title = $"{pluginName} · 设置";
+
+        // Fixed-step wheel scrolling, consistent with the main settings window.
+        Controls.WheelStepScroll.Attach(this);
 
         InitializeComponent();
         TitleText.Text = $"{pluginName} · 设置";
@@ -83,14 +89,16 @@ public sealed partial class PluginSettingsWindow : Window
 
         if (ViewHost.Content is IPluginSettingsDirtyState { IsDirty: true })
         {
-            var result = MessageBox.Show(
-                this,
+            // Owner deliberately null: this window is mid-close, and WPF rejects setting
+            // an Owner that is being closed. The dialog centers on screen instead.
+            var keepEditing = !Controls.ThemedMessageBox.Confirm(
+                null,
+                "未保存的修改",
                 "有未保存的修改，确定不保存直接关闭吗？",
-                Title,
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning,
-                MessageBoxResult.No);
-            if (result == MessageBoxResult.No)
+                confirmText: "不保存",
+                cancelText: "继续编辑",
+                danger: true);
+            if (keepEditing)
             {
                 e.Cancel = true;
             }

@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -12,6 +13,7 @@ using Decklet.App.Services;
 using Decklet.App.Theming;
 using Decklet.App.ViewModels;
 using Decklet.Contracts;
+using Decklet.Contracts.Wpf;
 using Decklet.Core;
 using Decklet.Platform;
 using Microsoft.Win32;
@@ -45,6 +47,10 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     {
         _panelService = panelService;
         _configStore = panelService.ConfigStore;
+
+        // Fixed-step wheel scrolling: the pages used to jump several cards per notch
+        // (system lines-per-notch setting + high-res touchpad deltas).
+        Controls.WheelStepScroll.Attach(this);
 
         var src = panelService.CurrentConfig;
         _settings = new Settings
@@ -266,7 +272,6 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         {
             PanelPreviewHost.Content = _previewCard;
         }
-        ColumnsSlider.ValueChanged += (_, _) => _previewCard?.Refresh();
 
         RefreshPlugins();
 
@@ -316,6 +321,15 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         OnPropertyChanged(nameof(PanelColumnsText));
         OnPropertyChanged(nameof(PanelButtonSizeText));
         OnPropertyChanged(nameof(PanelOpacityText));
+
+        // Mirror slider edits into the working panel copy immediately (not only in
+        // ApplyChanges): the preview card on the plugins page renders straight from
+        // that copy, so appearance changes restyle the preview in real time. 取消
+        // still discards everything because the copy never touches disk.
+        _settings.Panel.Columns = (int)Math.Round(ColumnsSlider.Value);
+        _settings.Panel.ButtonSize = (int)Math.Round(ButtonSizeSlider.Value);
+        _settings.Panel.Opacity = Math.Round(OpacitySlider.Value, 2);
+        _previewCard?.Refresh();
     }
 
     private void OnHotkeyKeyDown(object sender, KeyEventArgs e)
@@ -503,7 +517,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
 
         if (!result.Success)
         {
-            MessageBox.Show(this, result.Message, "操作失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Controls.ThemedMessageBox.Inform(this, "操作失败", result.Message, error: true);
             if (vm is not null) vm.IsEnabled = !enable; // revert card + checkbox via INPC
         }
     }
@@ -550,19 +564,37 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             var window = new PluginSettingsWindow(name, plugin, _panelService.HostServices);
             window.Owner = this;
             window.ShowDialog();
-            // The plugin may have changed its own configuration while its window was open
-            // (e.g. the command list), which changes the panel buttons it contributes.
-            // Reload once so the panel — and this window's card data (action counts /
-            // errors) — reflect the new state. RefreshPlugins() is safe here: the dialog
-            // is already closed, so there is no visible toggle flashing.
-            _panelService.ReloadPlugins();
-            RefreshPlugins();
+
+            // Only rebuild plugin contexts/providers when the plugin actually changed the
+            // buttons it contributes (e.g. the command list gained/lost/reordered entries).
+            // Plain settings edits need no reload — skipping it removes the 2–3 s
+            // GC-heavy UI freeze and the card-list flicker that used to follow every
+            // plugin settings window close.
+            if (window.SettingsContent is IPluginSettingsDirtyState { RequiresHostReload: true })
+            {
+                // The reload unloads collectible ALCs and forces several full GC rounds;
+                // run it off the UI thread and rebuild the card list on the dispatcher
+                // once it finishes.
+                StatusText = "正在应用插件变更…";
+                Task.Run(() => _panelService.ReloadPlugins())
+                    .ContinueWith(t => Dispatcher.BeginInvoke(() =>
+                    {
+                        if (t.IsFaulted)
+                        {
+                            Log.Error("Plugin reload after settings failed.", t.Exception);
+                            StatusText = "插件变更应用失败，详见日志。";
+                            return;
+                        }
+
+                        RefreshPlugins();
+                        StatusText = "插件变更已应用。";
+                    }), TaskScheduler.FromCurrentSynchronizationContext());
+            }
         }
         catch (Exception ex)
         {
             Log.Error($"Failed to open settings for plugin '{pluginId}'.", ex);
-            MessageBox.Show(this, $"打开插件设置失败：{ex.Message}", "Decklet",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            Controls.ThemedMessageBox.Inform(this, "打开插件设置失败", ex.Message, error: true);
         }
     }
 
@@ -585,28 +617,29 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         StatusText = result.Message;
 
         if (!result.Success)
-            MessageBox.Show(this, result.Message, "安装失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Controls.ThemedMessageBox.Inform(this, "安装失败", result.Message, error: true);
     }
 
     private void OnUninstallPluginClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string pluginId }) return;
 
-        var confirm = MessageBox.Show(
+        var confirm = Controls.ThemedMessageBox.Confirm(
             this,
-            $"确定要卸载插件 {pluginId} 吗？\n\n插件目录会被删除，相关按钮将无法使用。",
             "卸载插件",
-            MessageBoxButton.OKCancel,
-            MessageBoxImage.Warning);
+            $"确定要卸载插件 {pluginId} 吗？插件目录会被删除，相关按钮将无法使用。",
+            confirmText: "卸载",
+            cancelText: "取消",
+            danger: true);
 
-        if (confirm != MessageBoxResult.OK) return;
+        if (!confirm) return;
 
         var result = _panelService.UninstallPlugin(pluginId);
         RefreshPlugins();
         StatusText = result.Message;
 
         if (!result.Success)
-            MessageBox.Show(this, result.Message, "卸载失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Controls.ThemedMessageBox.Inform(this, "卸载失败", result.Message, error: true);
     }
 
     private void OnOpenPluginsFolderClick(object sender, RoutedEventArgs e)
@@ -669,8 +702,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         catch (Exception ex)
         {
             Log.Error("Failed to save settings.", ex);
-            MessageBox.Show(this, $"保存失败：{ex.Message}", "Decklet",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            Controls.ThemedMessageBox.Inform(this, "保存失败", ex.Message, error: true);
             return false;
         }
     }

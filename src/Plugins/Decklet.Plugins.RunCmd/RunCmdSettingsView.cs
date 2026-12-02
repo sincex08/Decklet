@@ -27,9 +27,16 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
     /// <inheritdoc />
     public bool IsDirty { get; private set; }
 
+    /// <inheritdoc />
+    public bool RequiresHostReload { get; private set; }
+
+    /// <summary>Entry ids as they were when the view opened — the reload trigger baseline.</summary>
+    private readonly List<string> _entryIdsAtLoad;
+
     public RunCmdSettingsView()
     {
         _entries = CommandStore.Load();
+        _entryIdsAtLoad = _entries.Select(e => e.Id).ToList();
 
         var root = PluginViewTheme.Root();
 
@@ -382,6 +389,11 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
         {
             CommandStore.Save(_entries);
             IsDirty = false;
+            // Adding, removing or reordering entries changes the buttons this plugin
+            // contributes (TypeId set / registration order) — tell the host to reload
+            // them when the window closes. Edits that keep the same entries don't.
+            var savedIds = _entries.Select(e => e.Id).ToList();
+            RequiresHostReload = !savedIds.SequenceEqual(_entryIdsAtLoad);
             PluginViewTheme.SetStatus(_status, $"已保存 {_entries.Count} 个命令。关闭本窗口后面板按钮将更新。", isError: false);
         }
         catch (Exception ex)
