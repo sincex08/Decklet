@@ -21,6 +21,7 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
     private readonly List<CommandEntry> _entries;
     private readonly List<EntryEditor> _editors = [];
     private readonly StackPanel _listPanel;
+    private readonly ScrollViewer _listScroll;
     private readonly TextBlock _status;
     private readonly Button _addButton;
 
@@ -30,13 +31,9 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
     /// <inheritdoc />
     public bool RequiresHostReload { get; private set; }
 
-    /// <summary>Entry ids as they were when the view opened — the reload trigger baseline.</summary>
-    private readonly List<string> _entryIdsAtLoad;
-
     public RunCmdSettingsView()
     {
         _entries = CommandStore.Load();
-        _entryIdsAtLoad = _entries.Select(e => e.Id).ToList();
 
         var root = PluginViewTheme.Root();
 
@@ -52,6 +49,7 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
             MaxHeight = 420,
             Margin = new Thickness(0, 0, 0, 12),
         };
+        _listScroll = scroll;
         root.Children.Add(scroll);
 
         // Footer: ＋添加命令 on the left, 保存 on the right (host footer convention).
@@ -86,14 +84,19 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
     {
         _entries.Add(new CommandEntry { Name = "新命令", Icon = "🚀" });
         MarkDirty();
-        RebuildList();
+        RebuildList(focusIndex: _entries.Count - 1);
     }
 
     private void RemoveEntry(CommandEntry entry)
     {
+        var removedAt = _entries.IndexOf(entry);
         _entries.Remove(entry);
         MarkDirty();
-        RebuildList();
+        // Keep keyboard flow on the list: the next entry (or the last one) takes focus;
+        // an emptied list falls back to the add button.
+        RebuildList(focusIndex: _entries.Count == 0
+            ? null
+            : Math.Min(removedAt, _entries.Count - 1), fallbackFocus: _addButton);
     }
 
     private void MoveEntry(int from, int to)
@@ -107,12 +110,19 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
         _entries.RemoveAt(from);
         _entries.Insert(to, entry);
         MarkDirty();
-        RebuildList();
+        // The clicked ▲/▼ dies with the rebuild — land on the moved entry instead.
+        RebuildList(focusIndex: to);
     }
 
     /// <summary>Full rebuild keeps the code simple; list sizes are small.</summary>
-    private void RebuildList()
+    private void RebuildList(int? focusIndex = null, Control? fallbackFocus = null)
     {
+        // Editing a field of the 12th entry used to snap the list back to the top on
+        // every keystroke-driven rebuild; carry the scroll position across instead.
+        var offset = _listScroll.VerticalOffset;
+        // A rebuild replaces every editor, so the focused TextBox dies with it. The
+        // caller names where focus should land (new entry / neighbour / add button).
+
         _editors.Clear();
         _listPanel.Children.Clear();
 
@@ -122,6 +132,19 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
             _editors.Add(editor);
             _listPanel.Children.Add(editor.Card);
         }
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            _listScroll.ScrollToVerticalOffset(offset);
+            if (focusIndex is int fi && fi < _editors.Count)
+            {
+                _editors[fi].NameBox.Focus();
+            }
+            else
+            {
+                fallbackFocus?.Focus();
+            }
+        }));
     }
 
     // ── One entry card ────────────────────────────────────────────────────────
@@ -269,14 +292,14 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
         };
 
         var up = PluginViewTheme.GhostButton("▲");
-        up.Height = 22;
+        up.Height = 24;
         up.Padding = new Thickness(4, 0, 4, 0);
         up.IsEnabled = index > 0;
         up.ToolTip = "上移（面板中的位置提前）";
         up.Click += (_, _) => MoveEntry(index, index - 1);
 
         var down = PluginViewTheme.GhostButton("▼");
-        down.Height = 22;
+        down.Height = 24;
         down.Padding = new Thickness(4, 0, 4, 0);
         down.Margin = new Thickness(0, 2, 0, 0);
         down.IsEnabled = index < count - 1;
@@ -389,11 +412,11 @@ public sealed class RunCmdSettingsView : UserControl, IPluginSettingsDirtyState
         {
             CommandStore.Save(_entries);
             IsDirty = false;
-            // Adding, removing or reordering entries changes the buttons this plugin
-            // contributes (TypeId set / registration order) — tell the host to reload
-            // them when the window closes. Edits that keep the same entries don't.
-            var savedIds = _entries.Select(e => e.Id).ToList();
-            RequiresHostReload = !savedIds.SequenceEqual(_entryIdsAtLoad);
+            // Every provider captured its own CommandEntry instance at Initialize()
+            // (RunCmdPlugin.Initialize → new RunCmdProvider(entry)), so renaming or
+            // re-pointing a command is invisible to the panel until the host rebuilds
+            // the providers. Any saved change therefore needs a reload.
+            RequiresHostReload = true;
             PluginViewTheme.SetStatus(_status, $"已保存 {_entries.Count} 个命令。关闭本窗口后面板按钮将更新。", isError: false);
         }
         catch (Exception ex)
@@ -416,6 +439,9 @@ internal sealed class EntryEditor(
     Border card)
 {
     public Border Card { get; } = card;
+
+    /// <summary>Name field — the natural landing spot after add / remove / reorder.</summary>
+    public TextBox NameBox => nameBox;
 
     public void SyncBack()
     {

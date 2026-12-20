@@ -16,6 +16,7 @@ using Decklet.Contracts;
 using Decklet.Contracts.Wpf;
 using Decklet.Core;
 using Decklet.Platform;
+using Decklet.Services.Cliphopper;
 using Microsoft.Win32;
 
 using Button = System.Windows.Controls.Button;
@@ -52,6 +53,12 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         // (system lines-per-notch setting + high-res touchpad deltas).
         Controls.WheelStepScroll.Attach(this);
 
+        // 740px does not fit a 768px-high (1366×768 laptop) work area once the taskbar is
+        // counted; shrink to whatever the primary monitor actually offers.
+        var workArea = SystemParameters.WorkArea;
+        if (Height > workArea.Height - 24) Height = Math.Max(MinHeight, workArea.Height - 24);
+        if (Width > workArea.Width - 24) Width = Math.Max(MinWidth, workArea.Width - 24);
+
         var src = panelService.CurrentConfig;
         _settings = new Settings
         {
@@ -73,6 +80,119 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         DataContext = this;
         InitializeComponent();
         InitializeUi();
+        PopulateComponents();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _clipHopperTimer?.Stop(); // 防止窗口关闭后轮询继续触发
+        // The theme is applied live while browsing the combo box. Cancel reverts it
+        // explicitly, but ✕ / Alt+F4 used to leave the unsaved theme running until
+        // the next launch snapped it back — revert whenever nothing was saved.
+        if (!_saved)
+        {
+            ThemeManager.Apply(_panelService.CurrentConfig.Theme);
+        }
+        base.OnClosed(e);
+    }
+
+    private bool _saved;
+
+    // ── 运行环境 (runtime components) ──────────────────────────────────────────
+
+    /// <summary>
+    /// Fills the「运行环境」card: one row per optional dependency — status text plus a
+    /// download button when the component can be fetched, greyed when already present
+    /// or hardware-only.
+    /// </summary>
+    private void PopulateComponents()
+    {
+        ComponentsPanel.Children.Clear();
+
+        foreach (var component in ComponentCatalog.Inspect())
+        {
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+            var nameLine = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            nameLine.Children.Add(new TextBlock
+            {
+                Text = component.DisplayName,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            var stateBadge = new TextBlock
+            {
+                Text = component.StateText,
+                Margin = new Thickness(10, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            stateBadge.SetResourceReference(TextBlock.ForegroundProperty,
+                component.State == ComponentState.Ok ? "SuccessBrush" : "TextSecondaryBrush");
+            nameLine.Children.Add(stateBadge);
+            text.Children.Add(nameLine);
+            text.Children.Add(new TextBlock
+            {
+                Text = component.Description,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0),
+                Foreground = (System.Windows.Media.Brush)FindResource("TextTertiaryBrush"),
+            });
+            Grid.SetColumn(text, 0);
+            row.Children.Add(text);
+
+            if (component.ShowDownloadButton && component.DownloadUrl is not null)
+            {
+                var url = component.DownloadUrl;
+                var download = new Button
+                {
+                    Style = (Style)FindResource("PrimaryButton"),
+                    Content = "下载",
+                    MinWidth = 72,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = url,
+                };
+                System.Windows.Automation.AutomationProperties.SetName(download, "下载 " + component.DisplayName);
+                download.Click += (_, _) => ComponentCatalog.OpenDownload(component);
+                Grid.SetColumn(download, 1);
+                row.Children.Add(download);
+            }
+
+            ComponentsPanel.Children.Add(row);
+        }
+    }
+
+    private void OnComponentsRefresh(object sender, RoutedEventArgs e) => PopulateComponents();
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        if (e.Handled) return;
+
+        // Esc closes without saving — what ✕ / 取消 do — except while the hotkey
+        // recorder has focus (it uses Esc to cancel a recording) and while a combo
+        // box drop-down is open (Esc should only close the list).
+        if (e.Key == Key.Escape)
+        {
+            if (HotkeyTextBox.IsKeyboardFocusWithin
+                || Keyboard.FocusedElement is System.Windows.Controls.ComboBox { IsDropDownOpen: true })
+                return;
+            e.Handled = true;
+            OnCancelClick(this, new RoutedEventArgs());
+            return;
+        }
+
+        // Enter inside a plain text field submits, as in a classic dialog (the recorder
+        // captures Enter as a key; buttons and toggles keep their own Enter behaviour).
+        if (e.Key == Key.Enter
+            && Keyboard.FocusedElement is System.Windows.Controls.TextBox box
+            && !ReferenceEquals(box, HotkeyTextBox))
+        {
+            e.Handled = true;
+            OnSaveClick(this, new RoutedEventArgs());
+        }
     }
 
     /// <summary>
@@ -274,6 +394,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         }
 
         RefreshPlugins();
+        InitializeClipHopperUi();
 
         _suppressEvents = false;
         ShowPanel("General");
@@ -291,17 +412,46 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     {
         // Checked fires while XAML is still being parsed (NavGeneral has
         // IsChecked="True"), so the panel fields may not be assigned yet.
-        if (GeneralPanel is null || PluginsPanel is null)
+        if (GeneralPanel is null || PluginsPanel is null || CliphopperPanel is null)
             return;
 
         GeneralPanel.Visibility = tag == "General" ? Visibility.Visible : Visibility.Collapsed;
         PluginsPanel.Visibility = tag == "Plugins" ? Visibility.Visible : Visibility.Collapsed;
+        CliphopperPanel.Visibility = tag == "Cliphopper" ? Visibility.Visible : Visibility.Collapsed;
 
         if (tag == "Plugins")
             RefreshPlugins();
+
+        // 蓝牙剪贴板页打开时才轮询状态，关闭页面即停。
+        if (tag == "Cliphopper")
+        {
+            RefreshClipHopperStatus();
+            _clipHopperTimer?.Start();
+        }
+        else
+        {
+            _clipHopperTimer?.Stop();
+        }
     }
 
     // ── Window chrome ─────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Switches to a named panel from code ("General" / "Plugins" / "Cliphopper").
+    /// Checking the nav radio raises Checked → ShowPanel; the direct call covers the
+    /// case where the radio is already checked.
+    /// </summary>
+    public void NavigateTo(string tag)
+    {
+        var nav = tag switch
+        {
+            "Plugins" => NavPlugins,
+            "Cliphopper" => NavCliphopper,
+            _ => NavGeneral,
+        };
+        nav.IsChecked = true;
+        ShowPanel(tag);
+    }
 
     private void OnTitleBarMouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -361,6 +511,15 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             return;
         }
 
+        // A bare key (no Ctrl/Alt/Shift/Win) would be swallowed system-wide: typing
+        // "A" in any app would open the panel. Refuse it with a hint instead.
+        if (modifiers.Count == 0 && key is not (Key.None or Key.ImeProcessed or Key.DeadCharProcessed))
+        {
+            StatusText = "热键需至少包含一个修饰键（Ctrl / Alt / Shift / Win）。";
+            e.Handled = true;
+            return;
+        }
+
         var keyName = key switch
         {
             Key.Space => "Space",
@@ -401,6 +560,9 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
 
         _settings.Theme = theme;
         ThemeManager.Apply(theme);
+        // The preview card resolves its brushes once; a live theme switch replaces the
+        // resource dictionary underneath it, so re-read them or it keeps stale colors.
+        _previewCard?.Refresh();
         StatusText = theme switch
         {
             AppTheme.Light => "主题：浅色",
@@ -518,7 +680,18 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         if (!result.Success)
         {
             Controls.ThemedMessageBox.Inform(this, "操作失败", result.Message, error: true);
-            if (vm is not null) vm.IsEnabled = !enable; // revert card + checkbox via INPC
+            // Revert card + checkbox via INPC — but the OneWay binding flip would raise
+            // Checked/Unchecked again and re-enter this handler (second SetPluginEnabled,
+            // second dialog). Suppress for the duration of the revert.
+            _suppressEvents = true;
+            try
+            {
+                if (vm is not null) vm.IsEnabled = !enable;
+            }
+            finally
+            {
+                _suppressEvents = false;
+            }
         }
     }
 
@@ -545,6 +718,9 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     private void OnPluginCardKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key != Key.Enter && e.Key != Key.Space) return;
+        // The key may have bubbled up from the enable Switch on the card — that
+        // CheckBox owns Enter/Space itself and must not also open the settings window.
+        if (!ReferenceEquals(e.OriginalSource, sender)) return;
         if (sender is Border { Tag: string pluginId })
             OpenPluginSettings(pluginId);
         e.Handled = true;
@@ -624,10 +800,15 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     {
         if (sender is not Button { Tag: string pluginId }) return;
 
+        var item = PluginItems.FirstOrDefault(p => p.Id == pluginId);
+        var displayName = string.IsNullOrWhiteSpace(item?.Info.Name) ? item?.Name : item!.Info.Name;
+        if (string.IsNullOrWhiteSpace(displayName))
+            displayName = pluginId;
+
         var confirm = Controls.ThemedMessageBox.Confirm(
             this,
             "卸载插件",
-            $"确定要卸载插件 {pluginId} 吗？插件目录会被删除，相关按钮将无法使用。",
+            $"确定要卸载插件「{displayName}」吗？插件目录会被删除，相关按钮将无法使用。",
             confirmText: "卸载",
             cancelText: "取消",
             danger: true);
@@ -662,9 +843,9 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
 
     // ── Save / Cancel / Apply ─────────────────────────────────────────────────
 
-    private void OnSaveClick(object sender, RoutedEventArgs e)
+    private async void OnSaveClick(object sender, RoutedEventArgs e)
     {
-        if (ApplyChanges())
+        if (await ApplyChangesAsync())
             Close();
     }
 
@@ -675,10 +856,42 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         Close();
     }
 
-    private bool ApplyChanges()
+    private async Task<bool> ApplyChangesAsync()
     {
         try
         {
+            // Validate everything BEFORE touching disk/config so a rejected value does
+            // not leave the app half-applied (hotkey changed but dialog still open).
+            var maxMb = 0;
+            var clipHopper = ClipHopper;
+            if (clipHopper is not null
+                && (!int.TryParse(ClipHopperMaxSizeBox.Text?.Trim(), out maxMb) || maxMb < 1 || maxMb > 2048))
+            {
+                // The field lives on the ClipHopper page; take the user there instead of
+                // showing a modal about a box they may not even have on screen.
+                NavigateTo("Cliphopper");
+                ClipHopperMaxSizeBox.Focus();
+                ClipHopperMaxSizeBox.SelectAll();
+                Controls.ThemedMessageBox.Inform(this, "蓝牙剪贴板", "单文件上限需为 1–2048 的整数（MB）。", error: true);
+                return false;
+            }
+
+            // Register a changed hotkey BEFORE persisting it: if another program owns
+            // the combination, the old hotkey stays active, the window stays open and
+            // the user is told — instead of a "saved" dialog followed by silence.
+            var newHotkey = HotkeyText;
+            if (!string.Equals(newHotkey, _settings.Hotkey, StringComparison.OrdinalIgnoreCase)
+                && _panelService.HotkeyValidator is { } validateHotkey
+                && !validateHotkey(newHotkey))
+            {
+                NavigateTo("General");
+                HotkeyTextBox.Focus();
+                HotkeyTextBox.SelectAll();
+                Controls.ThemedMessageBox.Inform(this, "热键不可用",
+                    $"热键 {newHotkey} 已被其他程序占用或无法注册。请换一个组合键。", error: true);
+                return false;
+            }
+
             _settings.Hotkey = HotkeyText;
             _settings.Panel.Columns = (int)Math.Round(PanelColumns);
             _settings.Panel.ButtonSize = (int)Math.Round(PanelButtonSize);
@@ -696,7 +909,25 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             _panelService.Reload();
             _panelService.NotifyHotkeyChanged(_settings.Hotkey);
 
+            // 蓝牙剪贴板：服务自带持久化（cliphopper.json）与启停/传输热更新。
+            if (clipHopper is not null)
+            {
+                var s = clipHopper.Settings;
+                var updated = s with
+                {
+                    Enabled = ClipHopperToggle.IsChecked == true,
+                    Sync = s.Sync with { AutoSync = ClipHopperAutoSyncToggle.IsChecked == true },
+                    Files = s.Files with
+                    {
+                        ReceiveDir = ClipHopperDirBox.Text?.Trim() ?? string.Empty,
+                        MaxFileSize = maxMb * 1024L * 1024L,
+                    },
+                };
+                await clipHopper.ApplySettingsAsync(updated);
+            }
+
             Log.Info("Settings saved.");
+            _saved = true;
             return true;
         }
         catch (Exception ex)
@@ -705,6 +936,214 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             Controls.ThemedMessageBox.Inform(this, "保存失败", ex.Message, error: true);
             return false;
         }
+    }
+
+    // ── 蓝牙剪贴板 page ───────────────────────────────────────────────────────
+
+    private System.Windows.Threading.DispatcherTimer? _clipHopperTimer;
+
+    /// <summary>已信任设备行（XAML 绑定源）。</summary>
+    public sealed record ClipHopperPeerRow(string Name, string Id);
+
+    private ObservableCollection<ClipHopperPeerRow> ClipHopperPeers { get; } = new();
+
+    private ClipHopperService? ClipHopper => _panelService.ClipHopper;
+
+    private void InitializeClipHopperUi()
+    {
+        var service = ClipHopper;
+        ClipHopperPeersList.ItemsSource = ClipHopperPeers;
+
+        if (service is null)
+        {
+            ClipHopperToggle.IsEnabled = false;
+            ClipHopperAutoSyncToggle.IsEnabled = false;
+            ClipHopperDirBox.IsEnabled = false;
+            ClipHopperMaxSizeBox.IsEnabled = false;
+            ClipHopperStatusText.Text = "服务未加载";
+            return;
+        }
+
+        var s = service.Settings;
+        _suppressEvents = true;
+        ClipHopperToggle.IsChecked = s.Enabled;
+        ClipHopperAutoSyncToggle.IsChecked = s.Sync.AutoSync;
+        ClipHopperDirBox.Text = s.Files.ReceiveDir;
+        ClipHopperMaxSizeBox.Text =
+            Math.Max(1, (int)Math.Ceiling(s.Files.MaxFileSize / 1024.0 / 1024.0)).ToString();
+        _suppressEvents = false;
+
+        _clipHopperTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(1),
+        };
+        _clipHopperTimer.Tick += (_, _) => RefreshClipHopperStatus();
+
+        RefreshClipHopperStatus();
+    }
+
+    private void RefreshClipHopperStatus()
+    {
+        var service = ClipHopper;
+        if (service is null)
+        {
+            return;
+        }
+
+        var status = service.GetStatus();
+
+        ClipHopperStatusText.Text = status.State switch
+        {
+            ClipHopperState.Disabled => "已停用",
+            ClipHopperState.Starting => "启动中…",
+            ClipHopperState.Listening => "正在等待设备连接",
+            ClipHopperState.PairingPending => "等待配对确认",
+            ClipHopperState.Connected => status.IsIncoming ? "已连接（入站）" : "已连接（出站）",
+            ClipHopperState.Failed => "连接失败",
+            _ => status.State.ToString(),
+        };
+        ClipHopperStateDot.Fill =
+            (TryFindResource(status.State is ClipHopperState.Failed
+                ? "DangerBrush"
+                : status.State is ClipHopperState.Disabled
+                    ? "TextTertiaryBrush"
+                    : "AccentBrush") as System.Windows.Media.Brush)
+            ?? System.Windows.Media.Brushes.Gray;
+
+        ClipHopperPeerText.Text = string.IsNullOrWhiteSpace(status.PeerName) ? "—" : status.PeerName;
+        ClipHopperRateText.Text = status.ThroughputKbps > 0.05
+            ? $"{status.ThroughputKbps:0.#} KB/s"
+            : "—";
+        ClipHopperQueueText.Text = $"{status.PendingFiles} 个文件";
+        ClipHopperLocalIdText.Text = status.LocalDeviceId;
+
+        if (string.IsNullOrEmpty(status.LastError))
+        {
+            ClipHopperLastErrorText.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ClipHopperLastErrorText.Text = status.LastError;
+            ClipHopperLastErrorText.Visibility = Visibility.Visible;
+        }
+
+        // 配对请求（最多展示一条，多条时提示数量）
+        var pending = service.GetPendingPairings();
+        if (pending.Count > 0)
+        {
+            var p = pending[0];
+            ClipHopperPairingDeviceText.Text = pending.Count > 1
+                ? $"{p.DeviceName} 等 {pending.Count} 台设备请求连接"
+                : $"{p.DeviceName} 请求连接";
+            ClipHopperPairingCodeText.Text = p.ConfirmCode;
+            ClipHopperTrustButton.Tag = p.RequestId.ToString();
+            ClipHopperRejectButton.Tag = p.RequestId.ToString();
+            ClipHopperPairingCard.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ClipHopperPairingCard.Visibility = Visibility.Collapsed;
+        }
+
+        // 已信任设备
+        var peers = service.Settings.TrustedPeers;
+        // Runs every second: only rebuild the list when its contents actually changed,
+        // otherwise the ItemsControl re-selects and flickers under the mouse.
+        var signature = string.Join("\n", peers.Select(p => $"{p.DeviceId}\u0001{p.DeviceName}"));
+        if (signature != _clipHopperPeersSignature)
+        {
+            _clipHopperPeersSignature = signature;
+            ClipHopperPeers.Clear();
+            foreach (var peer in peers)
+            {
+                ClipHopperPeers.Add(new ClipHopperPeerRow(peer.DeviceName, peer.DeviceId));
+            }
+        }
+
+        ClipHopperNoPeersText.Visibility = peers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private string? _clipHopperPeersSignature;
+
+    private void OnClipHopperRefreshClick(object sender, RoutedEventArgs e)
+        => RefreshClipHopperStatus();
+
+    private void OnClipHopperBrowseDirClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "选择蓝牙接收目录",
+        };
+        if (dialog.ShowDialog(this) == true)
+        {
+            ClipHopperDirBox.Text = dialog.FolderName;
+        }
+    }
+
+    private void OnClipHopperOpenDirClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var dir = ClipHopper?.ResolvedReceiveDir
+                ?? throw new InvalidOperationException("蓝牙剪贴板服务未加载。");
+            System.IO.Directory.CreateDirectory(dir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = dir,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"打开接收目录失败：{ex.Message}";
+        }
+    }
+
+    private void OnClipHopperTrustClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string id } || !Guid.TryParse(id, out var requestId))
+        {
+            return;
+        }
+        ClipHopper?.TrustPairing(requestId, trust: true);
+        StatusText = "已信任该设备，正在建立连接…";
+        RefreshClipHopperStatus();
+    }
+
+    private void OnClipHopperRejectClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string id } || !Guid.TryParse(id, out var requestId))
+        {
+            return;
+        }
+        ClipHopper?.TrustPairing(requestId, trust: false);
+        StatusText = "已拒绝该配对请求。";
+        RefreshClipHopperStatus();
+    }
+
+    private void OnClipHopperForgetClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string deviceId })
+        {
+            return;
+        }
+
+        var deviceName = ClipHopperPeers.FirstOrDefault(p => p.Id == deviceId)?.Name ?? deviceId;
+        var confirm = Controls.ThemedMessageBox.Confirm(
+            this,
+            "忘记设备",
+            $"忘记设备「{deviceName}」后，需要重新配对才能继续同步。要继续吗？",
+            confirmText: "忘记",
+            cancelText: "取消",
+            danger: true);
+        if (!confirm)
+        {
+            return;
+        }
+
+        ClipHopper?.ForgetPeer(deviceId);
+        StatusText = "已忘记该设备。";
+        RefreshClipHopperStatus();
     }
 }
 

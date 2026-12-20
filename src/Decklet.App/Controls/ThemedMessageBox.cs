@@ -36,10 +36,18 @@ public static class ThemedMessageBox
         bool danger = false)
     {
         var confirm = MakeButton(confirmText, primary: true);
-        confirm.IsDefault = true;
-
         var cancel = MakeButton(cancelText, primary: false);
         cancel.IsCancel = true;
+        // A destructive dialog (卸载 / 忘记设备 / 不保存) must not fire on a reflexive
+        // Enter: the safe button takes the default, Esc still cancels.
+        if (danger)
+        {
+            cancel.IsDefault = true;
+        }
+        else
+        {
+            confirm.IsDefault = true;
+        }
 
         var window = BuildWindow(owner, title, message, icon: danger ? "⚠" : "ℹ",
             iconIsDanger: danger, buttons: new[] { cancel, confirm });

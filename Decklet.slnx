@@ -9,6 +9,7 @@
     <Project Path="src/Decklet.Core/Decklet.Core.csproj" />
     <Project Path="src/Decklet.Platform/Decklet.Platform.csproj" />
     <Project Path="src/Decklet.App/Decklet.App.csproj" />
+    <Project Path="src/Decklet.Services.Cliphopper/Decklet.Services.Cliphopper.csproj" />
   </Folder>
   <Folder Name="/src/Plugins/">
     <Project Path="src/Plugins/Decklet.Plugins.ViewIp/Decklet.Plugins.ViewIp.csproj" />
@@ -19,5 +20,6 @@
   <Folder Name="/tests/">
     <Project Path="tests/Decklet.Core.Tests/Decklet.Core.Tests.csproj" />
     <Project Path="tests/Decklet.Platform.Tests/Decklet.Platform.Tests.csproj" />
+    <Project Path="tests/Decklet.Services.Cliphopper.Tests/Decklet.Services.Cliphopper.Tests.csproj" />
   </Folder>
 </Solution>

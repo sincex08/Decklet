@@ -1,11 +1,15 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Windows;
+using Decklet.App.ClipHopper;
 using Decklet.App.Services;
 using Decklet.App.Theming;
+using Decklet.Contracts;
 using Decklet.Core;
 using Decklet.Platform;
+using Decklet.Services.Cliphopper;
 
 namespace Decklet.App;
 
@@ -21,6 +25,11 @@ public partial class App : System.Windows.Application
     private ConfigStore? _configStore;
     private PluginHost? _pluginHost;
     private PanelService? _panelService;
+    private ClipHopperService? _clipHopper;
+    private CancellationTokenSource? _clipHopperCts;
+    private bool _clipHopperStarted;
+    private SettingsWindow? _settingsWindow;
+    private DateTime _lastErrorBalloonAt = DateTime.MinValue;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -32,7 +41,16 @@ public partial class App : System.Windows.Application
         DispatcherUnhandledException += (_, args) =>
         {
             Log.Error("Unhandled dispatcher exception", args.Exception);
+            // Swallowing keeps the app alive, but the user must still learn that
+            // something went wrong — throttled so a repeating fault cannot spam the tray.
             args.Handled = true;
+            if (DateTime.UtcNow - _lastErrorBalloonAt > TimeSpan.FromSeconds(10))
+            {
+                _lastErrorBalloonAt = DateTime.UtcNow;
+                var message = args.Exception.Message;
+                _shell?.ShowBalloonTip("Decklet 发生错误",
+                    $"操作未能完成：{(message.Length > 120 ? message[..120] + "…" : message)}（详情见日志）");
+            }
         };
 
         var dataDir = DataPaths.Resolve();
@@ -41,9 +59,9 @@ public partial class App : System.Windows.Application
 
         _configStore = new ConfigStore(dataDir);
 
-        // All plugins are folders under <data>/plugins. PluginHost seeds the three
-        // preinstalled plugins (viewip enabled, clock + clipboard disabled) and the
-        // enabled.json file on first discovery — no built-ins are registered here.
+        // All plugins are folders under <data>/plugins. PluginHost seeds the preinstalled
+        // plugins (only viewip enabled by default) and the enabled.json file on first
+        // discovery — no built-ins are registered here.
         var pluginsDir = Path.Combine(dataDir, "plugins");
         _pluginHost = new PluginHost(pluginsDir);
         _pluginHost.DiscoverAndLoad();
@@ -59,8 +77,34 @@ public partial class App : System.Windows.Application
         // CurrentConfig) works before the panel has ever been opened.
         _panelService.Initialize();
 
+        // ---- 蓝牙剪贴板（ClipHopper，内置服务） ----
+        // 与插件不同：随主程序一起编译发布，不走 PluginHost。面板动作、设置页与
+        // 后台服务共享同一个实例。托盘气泡回调统一封送回 UI 线程。
+        var clipHopper = new ClipHopperService(
+            dataDir,
+            _panelService.HostServices.Logger,
+            (title, message) => Dispatcher.InvokeAsync(() =>
+                _shell?.ShowBalloonTip(title, message,
+                    // A pending pairing is only actionable from the ClipHopper settings
+                    // panel; make the balloon a shortcut there instead of a dead-end hint.
+                    onClick: _clipHopper?.GetPendingPairings().Count > 0
+                        ? () => OpenSettings("Cliphopper")
+                        : null)));
+        clipHopper.AppVersion = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+        _clipHopper = clipHopper;
+        _panelService.AttachClipHopperService(clipHopper);
+        _panelService.RegisterExternalAction(new SendFilesAction(clipHopper));
+        _panelService.RegisterExternalAction(new OpenReceiveFolderAction(clipHopper));
+        if (clipHopper.Settings.Enabled)
+        {
+            StartClipHopper();
+        }
+
         // Palette must be in place before any window is created.
         ThemeManager.Apply(_panelService.CurrentConfig.Theme);
+        // "跟随系统" must also follow a theme change made while Decklet is running
+        // (Windows quick-settings dark-mode toggle raises UserPreferenceChanged).
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         // Win32 shell: hotkey + tray icon
         _shell = new AppShell(_panelService);
@@ -73,6 +117,13 @@ public partial class App : System.Windows.Application
     }
 
     private void OnSettingsRequested()
+        => OpenSettings(panel: null);
+
+    /// <summary>
+    /// Opens (or reuses) the settings window, optionally landing on a named panel:
+    /// "General" / "Plugins" / "Cliphopper".
+    /// </summary>
+    private void OpenSettings(string? panel)
     {
         if (_panelService is null)
         {
@@ -83,7 +134,28 @@ public partial class App : System.Windows.Application
         Log.Info("Opening settings window.");
         try
         {
+            // The tray menu has no disabled state, so two quick clicks used to stack two
+            // modal settings windows. Reuse the open one instead.
+            if (_settingsWindow is { IsLoaded: true })
+            {
+                if (panel is not null)
+                {
+                    _settingsWindow.NavigateTo(panel);
+                }
+                _settingsWindow.Activate();
+                return;
+            }
+
             var window = new SettingsWindow(_panelService);
+            _settingsWindow = window;
+            if (panel is not null)
+            {
+                window.Loaded += (_, _) => window.NavigateTo(panel);
+            }
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_settingsWindow, window)) _settingsWindow = null;
+            };
             Log.Info("Settings window created, showing modal.");
             window.ShowDialog();
             Log.Info("Settings window closed.");
@@ -122,11 +194,18 @@ public partial class App : System.Windows.Application
                 if (t.IsFaulted)
                 {
                     Log.Error("Reload failed.", t.Exception);
+                    _panelService.NotifyUser("重新加载失败",
+                        t.Exception?.InnerException?.Message ?? "详情见日志。");
                     return;
                 }
 
                 _panelService.Reload();
                 Log.Info("Reloaded plugins + config.");
+                var pluginCount = _pluginHost.LoadedPlugins.Count;
+                var errorCount = _pluginHost.LoadErrors.Count;
+                var summary = $"已加载 {pluginCount} 个插件，面板共有 {_pluginHost.ActionProviders.Count} 个按钮";
+                _panelService.NotifyUser("插件已重新加载",
+                    errorCount > 0 ? $"{summary}，{errorCount} 个加载失败（见设置页）。" : $"{summary}。");
             }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
@@ -136,10 +215,43 @@ public partial class App : System.Windows.Application
         Shutdown();
     }
 
+    /// <summary>后台线程启动蓝牙剪贴板服务；异常只记日志，不影响主程序。
+    /// 注意：设置页启用/停用走 <see cref="ClipHopperService.ApplySettingsAsync"/> 自管理，
+    /// App 只负责「开机启动」与「退出强停」。</summary>
+    private void StartClipHopper()
+    {
+        if (_clipHopper is null || _clipHopperStarted)
+        {
+            return;
+        }
+        _clipHopperStarted = true;
+        _clipHopperCts ??= new CancellationTokenSource();
+        var cts = _clipHopperCts;
+        var service = _clipHopper;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await service.StartAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // 正常退出
+            }
+            catch (Exception ex)
+            {
+                Log.Error("ClipHopper 启动失败", ex);
+            }
+        });
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         try
         {
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            // 蓝牙服务先停：避免退出后还有传输线程在写日志/托盘。
+            StopClipHopperBlocking();
             _shell?.Dispose();
             _pluginHost?.Dispose();
         }
@@ -148,5 +260,46 @@ public partial class App : System.Windows.Application
             Log.Error("Exception during shutdown", ex);
         }
         base.OnExit(e);
+    }
+
+    private void OnUserPreferenceChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category is not (Microsoft.Win32.UserPreferenceCategory.General or Microsoft.Win32.UserPreferenceCategory.VisualStyle))
+            return;
+        if (_panelService?.CurrentConfig.Theme != AppTheme.System)
+            return;
+
+        Dispatcher.BeginInvoke(new Action(() => ThemeManager.Apply(AppTheme.System)));
+    }
+
+    private void StopClipHopperBlocking()
+    {
+        if (_clipHopper is null)
+        {
+            return;
+        }
+        try
+        {
+            _clipHopperCts?.Cancel();
+            // The service can also have been started from the settings page, so ask it
+            // rather than trusting our own flag; running StopAsync synchronously here
+            // would block the UI thread for its outbound-loop wait.
+            if (_clipHopperStarted || _clipHopper.IsRunning)
+            {
+                Task.Run(_clipHopper.StopAsync).Wait(4000);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("ClipHopper 停止异常", ex);
+        }
+        finally
+        {
+            _clipHopperCts?.Dispose();
+            _clipHopperCts = null;
+            _clipHopperStarted = false;
+            _clipHopper.Dispose();
+            _clipHopper = null;
+        }
     }
 }

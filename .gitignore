@@ -4,9 +4,14 @@ obj/
 out/
 publish/
 
-# Publish artifacts (regenerate with build-exe.ps1 / build-plugins.ps1)
+# Publish artifacts (regenerate with build-exe.ps1 / build-plugins.ps1 / build-portable.ps1)
 publish-framework-dependent/
+publish-portable/
 plugins-dist/
+decklet-portable.zip
+
+# Local design docs — not part of the published source
+docs/
 
 # IDE
 .vs/

@@ -57,6 +57,8 @@ public sealed class PluginHost : IDisposable
     private const string EnabledFileName = "enabled.json";
     private const string SeededMarkerName = ".seeded";
     private const string PendingDeleteFileName = "pending-delete.json";
+    /// <summary>Folder names of seed plugins the user uninstalled; never re-seeded afterwards.</summary>
+    private const string RemovedSeedsFileName = "seed-removed.json";
 
     private readonly string _pluginsRootDir;
     private readonly object _gate = new();
@@ -75,6 +77,12 @@ public sealed class PluginHost : IDisposable
     /// <summary>Ids read from enabled.json; a plugin not listed here is disabled.</summary>
     private HashSet<string> _enabledIds = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Ids of plugins whose <see cref="IDeckletBackgroundService"/> is running.</summary>
+    private readonly HashSet<string> _startedServices = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Cancelled when the host itself shuts down; handed to service StartAsync.</summary>
+    private CancellationTokenSource? _hostStopping = new();
+
     // Host version = Contracts assembly version
     private static readonly Version HostVersion =
         typeof(IDeckletPlugin).Assembly.GetName().Version ?? new Version(0, 0, 0);
@@ -82,6 +90,116 @@ public sealed class PluginHost : IDisposable
     public PluginHost(string pluginsRootDir)
     {
         _pluginsRootDir = pluginsRootDir;
+    }
+
+    // ── Background service lifecycle ────────────────────────────────────────
+
+    /// <summary>
+    /// Starts the background service of every enabled plugin that implements
+    /// <see cref="IDeckletBackgroundService"/> and is not already running. Called at the
+    /// end of <see cref="DiscoverAndLoad"/>; already-running services (kept alive across
+    /// a hot reload) are skipped.
+    /// </summary>
+    private void StartEligibleServices()
+    {
+        foreach (var loaded in _plugins.Values.ToList())
+        {
+            if (loaded.Instance is not IDeckletBackgroundService service)
+                continue;
+            if (!loaded.Info.IsEnabled || !_enabledIds.Contains(loaded.Info.Id))
+                continue;
+            if (_startedServices.Contains(loaded.Info.Id))
+                continue;
+
+            StartService(loaded.Info.Id, service);
+        }
+    }
+
+    /// <summary>
+    /// Starts one plugin's background service on a thread-pool thread (so a plugin await
+    /// never captures a host synchronization context) and waits briefly so startup errors
+    /// surface immediately. A service that does not finish in time keeps starting in the
+    /// background — the host does not treat it as failed.
+    /// </summary>
+    private void StartService(string pluginId, IDeckletBackgroundService service)
+    {
+        var stoppingToken = _hostStopping?.Token ?? CancellationToken.None;
+        _startedServices.Add(pluginId);
+        try
+        {
+            var startTask = Task.Run(() => service.StartAsync(stoppingToken), stoppingToken);
+            if (!startTask.Wait(TimeSpan.FromSeconds(3)))
+            {
+                Log.Info($"Plugin '{pluginId}': background service startup still in progress.");
+                return;
+            }
+            if (startTask.IsFaulted)
+                throw startTask.Exception?.GetBaseException() ?? new InvalidOperationException("StartAsync failed.");
+
+            Log.Info($"Plugin '{pluginId}': background service started.");
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Plugin '{pluginId}': background service failed to start", ex);
+        }
+    }
+
+    /// <summary>
+    /// Stops one plugin's background service, allowing up to 2 s before the host proceeds.
+    /// Never throws.
+    /// </summary>
+    private void StopServiceGracefully(string pluginId, IDeckletBackgroundService service)
+    {
+        if (!_startedServices.Remove(pluginId))
+            return; // never started — nothing to do
+
+        try
+        {
+            var stopTask = Task.Run(() => service.StopAsync());
+            if (!stopTask.Wait(TimeSpan.FromSeconds(2)))
+            {
+                Log.Warn($"Plugin '{pluginId}': StopAsync timed out after 2 s; proceeding anyway.");
+                return;
+            }
+            if (stopTask.IsFaulted)
+                throw stopTask.Exception?.GetBaseException() ?? new InvalidOperationException("StopAsync failed.");
+
+            Log.Info($"Plugin '{pluginId}': background service stopped.");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Plugin '{pluginId}': failed to stop background service: {ex.Message}");
+        }
+    }
+
+    /// <summary>Stops every running background service. Never throws.</summary>
+    private void StopAllServices()
+    {
+        foreach (var loaded in _plugins.Values.ToList())
+        {
+            if (loaded.Instance is IDeckletBackgroundService service)
+                StopServiceGracefully(loaded.Info.Id, service);
+        }
+    }
+
+    /// <summary>Calls <see cref="IDeckletPluginShutdown.Shutdown"/> on every plugin that implements it.</summary>
+    private static void InvokeShutdownHooks(IEnumerable<LoadedPlugin> plugins)
+    {
+        foreach (var loaded in plugins)
+        {
+            if (loaded.Instance is IDeckletPluginShutdown shutdown)
+            {
+                try
+                {
+                    shutdown.Shutdown();
+                    Log.Info($"Plugin '{loaded.Info.Id}': shutdown hook ran.");
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"Plugin '{loaded.Info.Id}': shutdown hook threw: {ex.Message}");
+                }
+            }
+        }
     }
 
     /// <summary>Folder scanned for plugins.</summary>
@@ -154,6 +272,18 @@ public sealed class PluginHost : IDisposable
 
             WriteEnabledIdsAtomic(ids);
             _enabledIds = ids;
+
+            // Service lifecycle follows the enabled state: disabling stops the running
+            // service before its providers are removed; enabling starts a stopped one.
+            if (_plugins.TryGetValue(id, out var loaded) &&
+                loaded.Instance is IDeckletBackgroundService service)
+            {
+                if (enabled)
+                    StartService(id, service);
+                else
+                    StopServiceGracefully(id, service);
+            }
+
             RebuildActionProviders();
 
             Log.Info($"Plugin '{id}' {(enabled ? "enabled" : "disabled")}.");
@@ -195,6 +325,9 @@ public sealed class PluginHost : IDisposable
         RetryPendingDeletes();
 
         _enabledIds = ReadEnabledIds();
+        // Each DiscoverAndLoad rebuilds the error list from scratch; otherwise every hot
+        // reload appends the same failures again and the settings page shows duplicates.
+        _errors.Clear();
 
         foreach (var dir in Directory.GetDirectories(_pluginsRootDir))
         {
@@ -220,19 +353,21 @@ public sealed class PluginHost : IDisposable
         RebuildActionProviders();
         Log.Info($"Plugin load complete: {_plugins.Count} loaded, {_errors.Count} failed, " +
                  $"{_actionProviders.Count} actions exposed.");
+
+        StartEligibleServices();
     }
 
     /// <summary>
-    /// Copies plugin folders from <c>&lt;pluginsRootDir&gt;/seed/*</c> into
-    /// <c>&lt;pluginsRootDir&gt;/</c> once, creates enabled.json containing only
-    /// <c>decklet.viewip</c> when it does not exist, and marks the operation with a
-    /// <c>.seeded</c> marker. Existing folders and settings are never overwritten.
+    /// Copies plugin folders from the seed locations into <c>&lt;pluginsRootDir&gt;/</c> and
+    /// creates enabled.json containing only <c>decklet.viewip</c> when it does not exist.
+    /// Runs on every discovery so plugins added to the seed by a newer build reach existing
+    /// installs too; existing folders are never overwritten and folders the user uninstalled
+    /// (recorded in <c>seed-removed.json</c>) stay removed. The <c>.seeded</c> marker is kept
+    /// for diagnostics only.
     /// </summary>
     public void SeedPreinstalledPlugins()
     {
         var marker = Path.Combine(_pluginsRootDir, SeededMarkerName);
-        if (File.Exists(marker))
-            return;
 
         try
         {
@@ -246,6 +381,7 @@ public sealed class PluginHost : IDisposable
                 Path.Combine(_pluginsRootDir, "seed"),
                 Path.Combine(AppContext.BaseDirectory, "plugins", "seed"),
             };
+            var removed = ReadRemovedSeeds();
 
             foreach (var seedDir in seedDirs)
             {
@@ -255,6 +391,12 @@ public sealed class PluginHost : IDisposable
                 foreach (var dir in Directory.GetDirectories(seedDir))
                 {
                     var name = Path.GetFileName(dir);
+                    if (removed.Contains(name))
+                    {
+                        Log.Info($"Seed plugin '{name}' skipped: the user uninstalled it.");
+                        continue;
+                    }
+
                     var target = Path.Combine(_pluginsRootDir, name);
                     if (Directory.Exists(target))
                     {
@@ -290,6 +432,61 @@ public sealed class PluginHost : IDisposable
         catch (Exception ex)
         {
             Log.Warn($"Seeding preinstalled plugins failed: {ex.Message}");
+        }
+    }
+
+    private HashSet<string> ReadRemovedSeeds()
+    {
+        try
+        {
+            var path = Path.Combine(_pluginsRootDir, RemovedSeedsFileName);
+            if (!File.Exists(path)) return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var names = System.Text.Json.JsonSerializer.Deserialize<string[]>(File.ReadAllText(path));
+            return names is null
+                ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not read {RemovedSeedsFileName}: {ex.Message}");
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// Records that a seed plugin was uninstalled so <see cref="SeedPreinstalledPlugins"/>
+    /// does not put it back on the next launch. No-op for third-party plugins.
+    /// </summary>
+    private void RememberRemovedSeed(string pluginDir) => UpdateRemovedSeeds(pluginDir, add: true);
+
+    /// <summary>Re-installing a seed plugin by hand clears its "removed" record.</summary>
+    private void ForgetRemovedSeed(string pluginDir) => UpdateRemovedSeeds(pluginDir, add: false);
+
+    private void UpdateRemovedSeeds(string pluginDir, bool add)
+    {
+        try
+        {
+            var name = Path.GetFileName(pluginDir.TrimEnd(Path.DirectorySeparatorChar));
+            var isSeed = new[]
+            {
+                Path.Combine(_pluginsRootDir, "seed"),
+                Path.Combine(AppContext.BaseDirectory, "plugins", "seed"),
+            }.Any(seedDir => Directory.Exists(Path.Combine(seedDir, name)));
+            if (!isSeed && add) return;
+
+            var removed = ReadRemovedSeeds();
+            var changed = add ? removed.Add(name) : removed.Remove(name);
+            if (!changed) return;
+
+            var path = Path.Combine(_pluginsRootDir, RemovedSeedsFileName);
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(removed.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
+            Log.Info(add
+                ? $"Recorded uninstalled seed plugin '{name}' in {RemovedSeedsFileName}."
+                : $"Cleared removed-seed record for '{name}'.");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not record removed seed plugin: {ex.Message}");
         }
     }
 
@@ -467,13 +664,15 @@ public sealed class PluginHost : IDisposable
     // ── Reload ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Unloads every plugin context and re-scans the plugins directory.
-    /// Intended for development hot-reload.
+    /// Re-scans the plugins directory, reloading only action-only plugins. Plugins that
+    /// run a background service (<see cref="IDeckletBackgroundService"/>) are exempt:
+    /// their state (sockets, watchers) survives the reload, and the re-scan skips their
+    /// still-loaded ids, so saving unrelated settings never tears a service down.
     /// </summary>
     public void Reload()
     {
         Log.Info("Reloading plugins…");
-        UnloadAllAndClear();
+        UnloadActionOnlyPlugins();
         DiscoverAndLoad();
     }
 
@@ -594,6 +793,9 @@ public sealed class PluginHost : IDisposable
             if (pluginDir is null)
                 return Fail(id, $"没有找到插件 {id} 的安装目录（可能已被手动删除）。");
 
+            // Remember a seed plugin the user removed so it is not seeded back next launch.
+            RememberRemovedSeed(pluginDir);
+
             // ── Drop every strong reference, unload the ALC, and wait for collection ──
             UnloadAllAndClear();
 
@@ -683,6 +885,8 @@ public sealed class PluginHost : IDisposable
         try
         {
             CopyDirectory(sourceDir, targetDir);
+            // A seed plugin the user once removed and now reinstalls must stay installed.
+            ForgetRemovedSeed(targetDir);
         }
         catch (Exception ex)
         {
@@ -1015,6 +1219,11 @@ public sealed class PluginHost : IDisposable
     /// </summary>
     private void UnloadAllAndClear()
     {
+        // Give running services and shutdown hooks a chance to release sockets, timers
+        // and window hooks while their assemblies are still alive.
+        StopAllServices();
+        InvokeShutdownHooks(_plugins.Values.ToList());
+
         // Unload contexts from failed loads first (never stored in _plugins).
         foreach (var ctx in _contexts.Select(c => c.Context))
         {
@@ -1037,6 +1246,47 @@ public sealed class PluginHost : IDisposable
         _actionProviders.Clear();
         _errors.Clear();
         _enabledIds = ReadEnabledIds();
+
+        for (var i = 0; i < 40 && weaks.Any(w => w.IsAlive); i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            if (weaks.Any(w => w.IsAlive))
+                Thread.Sleep(25);
+        }
+
+        if (weaks.Any(w => w.IsAlive))
+            Log.Warn("Some plugin load contexts are still alive after GC attempts.");
+    }
+
+    /// <summary>
+    /// Partial unload used by <see cref="Reload"/>: unloads only plugins that do NOT run
+    /// a background service, then rebuilds the provider registry. Service plugins stay
+    /// loaded and keep running; <see cref="DiscoverAndLoad"/> skips their ids on re-scan.
+    /// </summary>
+    private void UnloadActionOnlyPlugins()
+    {
+        // Unload contexts from failed loads first (never stored in _plugins).
+        foreach (var ctx in _contexts.Select(c => c.Context))
+        {
+            try { ctx.Unload(); } catch (Exception ex) { Log.Warn($"Context unload failed: {ex.Message}"); }
+        }
+        _contexts.Clear();
+
+        var weaks = new List<WeakReference>();
+        foreach (var loaded in _plugins.Values.ToList())
+        {
+            if (loaded.Instance is IDeckletBackgroundService)
+                continue; // service plugins survive a hot reload
+
+            var ctx = loaded.Context;
+            weaks.Add(new WeakReference(ctx));
+            try { ctx.Unload(); } catch (Exception ex) { Log.Warn($"Context unload failed: {ex.Message}"); }
+            _plugins.Remove(loaded.Info.Id);
+        }
+
+        RebuildActionProviders();
 
         for (var i = 0; i < 40 && weaks.Any(w => w.IsAlive); i++)
         {
@@ -1093,7 +1343,10 @@ public sealed class PluginHost : IDisposable
 
     public void Dispose()
     {
+        try { _hostStopping?.Cancel(); } catch { /* shutting down */ }
         UnloadAllAndClear();
+        _hostStopping?.Dispose();
+        _hostStopping = null;
     }
 
     // ── Plugin state & load context ─────────────────────────────────────────

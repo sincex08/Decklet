@@ -165,6 +165,9 @@ public static class PluginViewTheme
             // line under the accent fill because BorderBrush was never set.
             BorderThickness = new Thickness(0),
             FocusVisualStyle = FocusVisual,
+            // Every view has exactly one primary button — let Enter submit from its
+            // text fields instead of forcing a mouse click.
+            IsDefault = true,
         };
         button.SetResourceReference(TextElement.FontFamilyProperty, "AppFontFamily");
         button.SetResourceReference(TextElement.FontSizeProperty, "FontSizeCaption");

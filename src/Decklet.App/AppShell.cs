@@ -32,11 +32,23 @@ internal sealed class AppShell : IDisposable
 {
     private const string ClassName = "DeckletAppShellWindow";
     private const int HotkeyId = 0xB001;
+    /// <summary>
+    /// Signalled by a second Decklet instance (see <see cref="Program"/>) so this instance
+    /// can tell the user it is already running, instead of the second instance parking a
+    /// modal "already running" message box on screen.
+    /// </summary>
+    public const string ActivateSignalName = @"Global\Decklet_ActivateSignal";
+    /// <summary>Second instance launched with <c>--settings</c> sets this to open the settings window.</summary>
+    public const string SettingsSignalName = @"Global\Decklet_SettingsSignal";
 
     private IntPtr _hwnd;
     private IntPtr _hInstance;
     private readonly WndProcDelegate _wndProc;   // rooted so the delegate survives GC
     private readonly PanelService _panelService;
+    private EventWaitHandle? _activateSignal;
+    private RegisteredWaitHandle? _activateRegistration;
+    private EventWaitHandle? _settingsSignal;
+    private RegisteredWaitHandle? _settingsRegistration;
 
     private NotifyIcon? _tray;
     private ContextMenu? _trayMenu;
@@ -104,12 +116,97 @@ internal sealed class AppShell : IDisposable
     {
         CreateMessageWindow();
         CreateTrayIcon();
+        ListenForSecondInstance();
         RegisterConfiguredHotkey();
 
         // Listen for hotkey changes so the settings UI can re-register.
-        _panelService.HotkeyChanged += (_, hotkeyText) => RegisterHotkey(hotkeyText);
+        _panelService.HotkeyChanged += (_, hotkeyText) => TryRegisterHotkey(hotkeyText, report: true);
+        // Lets the settings window probe a new combination before persisting it.
+        _panelService.HotkeyValidator = text => TryRegisterHotkey(text, report: false);
+
+        // Route plugin notifications to the tray balloon (non-modal) instead of a dialog.
+        _panelService.BalloonNotifier = (title, message) => ShowBalloonTip(title, message);
 
         Log.Info($"AppShell: initialized, window=0x{(long)_hwnd:X}");
+
+        // A first launch with --settings opens the window once the shell is wired up
+        // (the subscriber attaches right after this constructor returns).
+        if (Environment.GetCommandLineArgs()
+            .Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase)))
+        {
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(
+                () => SettingsRequested?.Invoke(),
+                System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        }
+    }
+
+    private void ListenForSecondInstance()
+    {
+        try
+        {
+            _activateSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ActivateSignalName);
+            _activateRegistration = ThreadPool.RegisterWaitForSingleObject(
+                _activateSignal,
+                (_, _) => Dispatch(() =>
+                {
+                    Log.Info("AppShell: a second instance asked for attention.");
+                    // The user double-clicked the app expecting it to appear — open the
+                    // panel (or bring the existing one forward) instead of just hinting.
+                    _panelService.Show();
+                }),
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch (Exception ex)
+        {
+            // Purely cosmetic channel; single-instance gating itself lives in Program.Main.
+            Log.Warn($"AppShell: could not listen for second instances: {ex.Message}");
+        }
+
+        try
+        {
+            _settingsSignal = new EventWaitHandle(false, EventResetMode.AutoReset, SettingsSignalName);
+            _settingsRegistration = ThreadPool.RegisterWaitForSingleObject(
+                _settingsSignal,
+                (_, _) => Dispatch(() =>
+                {
+                    Log.Info("AppShell: a second instance asked for the settings window.");
+                    SettingsRequested?.Invoke();
+                }),
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"AppShell: could not listen for --settings requests: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Shows a transient tray balloon. Must run on the UI thread (NotifyIcon is not
+    /// thread-safe); safe to call when the tray icon has not been created yet.
+    /// <paramref name="onClick"/> runs once if the user clicks the balloon (Windows
+    /// shows balloons as toast notifications, which are clickable).
+    /// </summary>
+    public void ShowBalloonTip(string title, string message, Action? onClick = null)
+    {
+        var tray = _tray;
+        if (tray is null)
+            return;
+
+        try
+        {
+            _balloonClickAction = onClick;
+            tray.BalloonTipTitle = string.IsNullOrWhiteSpace(title) ? "Decklet" : title;
+            tray.BalloonTipText = message ?? string.Empty;
+            tray.ShowBalloonTip(3000);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("AppShell: failed to show balloon tip.", ex);
+        }
     }
 
     private void CreateMessageWindow()
@@ -151,6 +248,7 @@ internal sealed class AppShell : IDisposable
         };
 
         _tray.MouseClick += OnTrayMouseClick;
+        _tray.BalloonTipClicked += OnBalloonTipClicked;
         // NOTE: no DoubleClick handler — a tray double-click also fires MouseClick twice,
         // so handling both used to run Toggle() three times within milliseconds and race
         // the WPF window teardown (NullReferenceException seen on 2026-12-01).
@@ -209,6 +307,20 @@ internal sealed class AppShell : IDisposable
         {
             Dispatch(OpenTrayMenu);
         }
+    }
+
+    private Action? _balloonClickAction;
+
+    private void OnBalloonTipClicked(object? sender, EventArgs e)
+    {
+        // BalloonTipClicked arrives on the WinForms thread == the WPF UI thread here,
+        // but keep the same dispatch path as every other tray handler.
+        Dispatch(() =>
+        {
+            var action = _balloonClickAction;
+            _balloonClickAction = null; // one click, one action — never replay a stale one
+            action?.Invoke();
+        });
     }
 
     private void OpenTrayMenu()
@@ -410,17 +522,66 @@ internal sealed class AppShell : IDisposable
 
     public void RegisterConfiguredHotkey()
     {
-        RegisterHotkey(_panelService.CurrentHotkeyText);
+        if (TryRegisterHotkey(_panelService.CurrentHotkeyText, report: true) || _hotkeyFailureSettingsOpened)
+        {
+            return;
+        }
+
+        // A balloon is easy to miss (Focus Assist suppresses it) and the user's only
+        // remedy is the 通用 settings page — open it for them, once per session, after
+        // startup has finished.
+        _hotkeyFailureSettingsOpened = true;
+        System.Windows.Application.Current?.Dispatcher.BeginInvoke(
+            () => SettingsRequested?.Invoke(),
+            System.Windows.Threading.DispatcherPriority.ApplicationIdle);
     }
 
-    private void RegisterHotkey(string hotkeyText)
+    private bool _hotkeyFailureSettingsOpened;
+    private string? _registeredHotkeyText;
+
+    /// <summary>
+    /// Registers <paramref name="hotkeyText"/> as the global hotkey. On failure the
+    /// previously registered combination is put back so the user never ends up with no
+    /// working hotkey; returns whether the requested one took effect.
+    /// </summary>
+    private bool TryRegisterHotkey(string hotkeyText, bool report)
     {
         UnregisterHotKey(_hwnd, HotkeyId);
+        var previous = _registeredHotkeyText;
 
+        if (RegisterHotkeyCore(hotkeyText))
+        {
+            _registeredHotkeyText = hotkeyText;
+            return true;
+        }
+
+        if (previous is not null
+            && !string.Equals(previous, hotkeyText, StringComparison.OrdinalIgnoreCase)
+            && RegisterHotkeyCore(previous))
+        {
+            Log.Info($"AppShell: previous hotkey '{previous}' restored.");
+            if (report)
+            {
+                ReportHotkeyFailure(hotkeyText, "无法注册（已保留原热键）");
+            }
+            return false;
+        }
+
+        _registeredHotkeyText = null;
+        if (report)
+        {
+            ReportHotkeyFailure(hotkeyText, "已被其他程序占用或无法注册");
+        }
+        return false;
+    }
+
+    /// <summary>Parses and registers one combination; no balloons, no fallback.</summary>
+    private bool RegisterHotkeyCore(string hotkeyText)
+    {
         if (!HotkeyParser.TryParse(hotkeyText, out var combo) || combo is null)
         {
             Log.Warn($"AppShell: could not parse hotkey '{hotkeyText}'.");
-            return;
+            return false;
         }
 
         uint modifiers = 0;
@@ -438,17 +599,25 @@ internal sealed class AppShell : IDisposable
         if (!KeyMap.TryGet(combo.Key, out var vk) || vk == 0)
         {
             Log.Warn($"AppShell: unknown hotkey key '{combo.Key}'.");
-            return;
+            return false;
         }
 
         if (!RegisterHotKey(_hwnd, HotkeyId, modifiers, (uint)vk))
         {
-            Log.Error($"AppShell: RegisterHotKey failed for '{hotkeyText}'.", null);
+            var error = Marshal.GetLastWin32Error();
+            Log.Error($"AppShell: RegisterHotKey failed for '{hotkeyText}' (Win32 error {error}).", null);
+            return false;
         }
-        else
-        {
-            Log.Info($"AppShell: hotkey registered: {hotkeyText}");
-        }
+
+        Log.Info($"AppShell: hotkey registered: {hotkeyText}");
+        return true;
+    }
+
+    private void ReportHotkeyFailure(string hotkeyText, string reason)
+    {
+        // Without this the panel simply never opened and the user had no idea why.
+        ShowBalloonTip("Decklet 热键不可用",
+            $"热键 {hotkeyText} {reason}。请在「设置 → 通用」中更换热键。");
     }
 
     // ── Message loop ──────────────────────────────────────────────────────────
@@ -484,6 +653,15 @@ internal sealed class AppShell : IDisposable
     {
         try
         {
+            _activateRegistration?.Unregister(null);
+            _activateRegistration = null;
+            _activateSignal?.Dispose();
+            _activateSignal = null;
+            _settingsRegistration?.Unregister(null);
+            _settingsRegistration = null;
+            _settingsSignal?.Dispose();
+            _settingsSignal = null;
+
             UnregisterHotKey(_hwnd, HotkeyId);
 
             if (_tray is not null)

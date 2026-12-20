@@ -33,6 +33,7 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
     private readonly List<SlotButton> _slotButtons = new();
     private int _focusedIndex = -1;
     private bool _closing;
+    private readonly long _shownAt = Environment.TickCount64;
 
     public event Action<IActionProvider>? ActionExecuted;
 
@@ -53,6 +54,41 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
         ApplyBackgroundOpacity();
         BuildSlots();
         PositionNearCursor();
+
+        // Whenever the panel gains activation (after ForceForeground, or on the user's
+        // first click when the foreground lock won), park keyboard focus on the first
+        // slot so Enter / arrows work immediately instead of needing a second click.
+        Activated += OnPanelActivated;
+
+        // Launcher-style dismissal: clicking anywhere else (another app, the tray,
+        // the desktop) closes the panel instead of leaving a topmost strip on screen.
+        Deactivated += OnPanelDeactivated;
+    }
+
+    /// <summary>
+    /// True once a close was triggered by losing activation (as opposed to Esc, the
+    /// ✕ button or an action). PanelService reads it to keep tray clicks toggling.
+    /// </summary>
+    public bool ClosedByDeactivation { get; private set; }
+
+    private void OnPanelDeactivated(object? sender, EventArgs e)
+    {
+        // Action execution restores the previous foreground window on purpose, and
+        // ForceForeground's AttachThreadInput can churn activation right after Show;
+        // neither is a dismissal.
+        if (_closing || Environment.TickCount64 - _shownAt < 300)
+        {
+            return;
+        }
+
+        ClosedByDeactivation = true;
+        Close();
+    }
+
+    private void OnPanelActivated(object? sender, EventArgs e)
+    {
+        if (_closing || _focusedIndex >= 0 || _slotButtons.Count == 0) return;
+        _slotButtons[0].Focus();
     }
 
     // ── INotifyPropertyChanged (simple, no framework) ─────────────────────────
@@ -71,7 +107,7 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
         get
         {
             var process = string.IsNullOrEmpty(_foreground.ProcessName)
-                ? "Unknown"
+                ? "未知"
                 : _foreground.ProcessName;
 
             // When the panel is invoked while Decklet itself is the foreground process
@@ -157,6 +193,9 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
                     : $"{descriptor.DisplayName}\n{descriptor.Description}",
             };
             slot.Click += OnSlotClick;
+            // Keep _focusedIndex in step with the real keyboard focus: Tab / Shift+Tab
+            // and mouse clicks all move focus without going through MoveFocus().
+            slot.GotKeyboardFocus += OnSlotGotKeyboardFocus;
             // The visual tree is a custom template, so the WPF automation peer has no
             // text to report. Give it the action name for screen readers and UI tests.
             System.Windows.Automation.AutomationProperties.SetName(slot, descriptor.DisplayName);
@@ -166,6 +205,12 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
 
         // Ensure at least one row worth of columns so UniformGrid lays out correctly.
         SlotsGrid.Columns = columns;
+    }
+
+    private void OnSlotGotKeyboardFocus(object sender, System.Windows.Input.KeyboardFocusChangedEventArgs e)
+    {
+        var index = _slotButtons.IndexOf((SlotButton)sender);
+        if (index >= 0) _focusedIndex = index;
     }
 
     // ── Positioning ───────────────────────────────────────────────────────────
@@ -313,6 +358,10 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
             case Key.D4: case Key.D5: case Key.D6:
             case Key.D7: case Key.D8: case Key.D9:
             {
+                // Ctrl+1 / Alt+1 / Win+1 belong to the foreground app's habits, not
+                // to the panel — only bare digits launch slots.
+                if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != 0)
+                    break;
                 int idx = (int)e.Key - (int)Key.D1;
                 if (idx < _slotButtons.Count)
                 {
@@ -324,11 +373,11 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
 
             case Key.Left:
                 e.Handled = true;
-                MoveFocus(-1);
+                MoveFocus(-1, wrap: true);
                 break;
             case Key.Right:
                 e.Handled = true;
-                MoveFocus(+1);
+                MoveFocus(+1, wrap: true);
                 break;
             case Key.Up:
                 e.Handled = true;
@@ -341,7 +390,11 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
 
             case Key.Enter:
             case Key.Space:
-                if (_focusedIndex >= 0 && _focusedIndex < _slotButtons.Count)
+                // Focus may have moved to the ✕ button (Tab) — _focusedIndex still
+                // names the last slot, so a window-level Enter here must not launch it.
+                if (Keyboard.FocusedElement is SlotButton
+                    && _focusedIndex >= 0
+                    && _focusedIndex < _slotButtons.Count)
                 {
                     e.Handled = true;
                     ExecuteAndClose(_providers[_focusedIndex]);
@@ -350,13 +403,13 @@ public partial class PanelWindow : Window, INotifyPropertyChanged
         }
     }
 
-    private void MoveFocus(int delta)
+    private void MoveFocus(int delta, bool wrap = false)
     {
         if (_slotButtons.Count == 0) return;
 
         int next = _focusedIndex + delta;
-        if (next < 0) next = 0;
-        if (next >= _slotButtons.Count) next = _slotButtons.Count - 1;
+        if (next < 0) next = wrap ? _slotButtons.Count - 1 : 0;
+        if (next >= _slotButtons.Count) next = wrap ? 0 : _slotButtons.Count - 1;
 
         _focusedIndex = next;
         _slotButtons[next].Focus();

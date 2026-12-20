@@ -50,10 +50,12 @@ public sealed partial class PluginSettingsWindow : Window
             {
                 Text = "该插件没有可配置项。",
                 FontSize = 14,
-                Foreground = System.Windows.Media.Brushes.Gray,
+                // Resource brushes (set right after) so both placeholders follow the
+                // live theme — Brushes.Gray was a fixed mid-grey, OrangeRed off-palette.
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
                 VerticalAlignment = System.Windows.VerticalAlignment.Center,
             };
+            ((TextBlock)ViewHost.Content).SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
         }
         catch (Exception ex)
         {
@@ -62,10 +64,10 @@ public sealed partial class PluginSettingsWindow : Window
             {
                 Text = $"插件设置界面加载失败：{ex.Message}",
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = System.Windows.Media.Brushes.OrangeRed,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
                 VerticalAlignment = System.Windows.VerticalAlignment.Center,
             };
+            ((TextBlock)ViewHost.Content).SetResourceReference(TextBlock.ForegroundProperty, "DangerBrush");
         }
     }
 
@@ -89,10 +91,11 @@ public sealed partial class PluginSettingsWindow : Window
 
         if (ViewHost.Content is IPluginSettingsDirtyState { IsDirty: true })
         {
-            // Owner deliberately null: this window is mid-close, and WPF rejects setting
-            // an Owner that is being closed. The dialog centers on screen instead.
+            // The closing window cannot own the dialog (WPF rejects an Owner that is
+            // closing), so hand it our own still-open owner — the settings window —
+            // instead of letting it drop to the middle of the screen.
             var keepEditing = !Controls.ThemedMessageBox.Confirm(
-                null,
+                Owner,
                 "未保存的修改",
                 "有未保存的修改，确定不保存直接关闭吗？",
                 confirmText: "不保存",

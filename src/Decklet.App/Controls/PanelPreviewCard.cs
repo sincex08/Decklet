@@ -317,6 +317,9 @@ public sealed class PanelPreviewCard : UserControl
                 return;
             }
 
+            // A mouse-down on a focusable Border does not focus it; take focus so the
+            // Alt+arrow nudge and the focus ring continue from the dragged slot.
+            slot.Focus();
             BeginDrag((int)slot.Tag);
             e.Handled = true;
         };

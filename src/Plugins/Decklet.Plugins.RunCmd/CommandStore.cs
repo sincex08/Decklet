@@ -75,7 +75,24 @@ public static class CommandStore
         }
         catch (Exception)
         {
+            // Returning [] used to silently REPLACE the user's command list with the seed
+            // on the next save. Park the unreadable file next to itself instead so it can
+            // be recovered by hand.
+            TryParkCorruptFile(path);
             return [];
+        }
+    }
+
+    private static void TryParkCorruptFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Move(path, $"{path}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}");
+        }
+        catch
+        {
+            // Nothing more we can do; the original stays in place.
         }
     }
 

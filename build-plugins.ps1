@@ -2,10 +2,15 @@
 # framework-dependent publish folder, and packs one distributable zip per plugin.
 # Safe to run before build-exe.ps1: missing publish dirs are created on demand.
 
+param(
+    # Publish folder whose plugins\seed directory the plugins are staged into.
+    # build-portable.ps1 passes its self-contained output folder here.
+    [string]$PublishDir = (Join-Path $PSScriptRoot 'publish-framework-dependent')
+)
 $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
 $pluginsRoot = Join-Path $repoRoot 'src\Plugins'
-$publishRoot = Join-Path $repoRoot 'publish-framework-dependent'
+$publishRoot = $PublishDir
 $seedRoot = Join-Path $publishRoot 'plugins\seed'
 $distRoot = Join-Path $repoRoot 'plugins-dist'
 

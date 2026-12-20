@@ -21,7 +21,8 @@
     <!-- Text -->
     <SolidColorBrush x:Key="TextPrimaryBrush"   Color="#FFF0F1F7"/>
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="#FF9AA1B4"/>
-    <SolidColorBrush x:Key="TextTertiaryBrush"  Color="#FF6B7286"/>
+    <!-- #6B7286 measured ≈3.3:1 on the dark card — lifted to clear WCAG AA (4.5:1). -->
+    <SolidColorBrush x:Key="TextTertiaryBrush"  Color="#FF8B93A6"/>
 
     <!-- Accent -->
     <SolidColorBrush x:Key="AccentBrush"           Color="#FF7C7CFF"/>

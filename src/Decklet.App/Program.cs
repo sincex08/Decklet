@@ -37,9 +37,18 @@ internal static class Program
         var mutex = new Mutex(initiallyOwned: true, name: SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {
-            // Another instance is already running: bring it to attention and exit.
-            Log.Info("Another Decklet instance is already running; exiting.");
-            NativeNotify.ShowInfo("Decklet", "Decklet is already running.");
+            // Another instance is already running: nudge it (it shows a tray balloon)
+            // and exit. `--settings` asks that instance to open its settings window
+            // instead (Start-menu "Decklet 设置" shortcut / troubleshooting). Only fall
+            // back to a message box if the running instance has not created its signal
+            // yet (e.g. it is still starting up).
+            var wantSettings = args.Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase));
+            Log.Info($"Another Decklet instance is already running; exiting (settings={(wantSettings ? 1 : 0)}).");
+            if (!SignalRunningInstance(wantSettings ? AppShell.SettingsSignalName : AppShell.ActivateSignalName))
+            {
+                NativeNotify.ShowInfo("Decklet", "Decklet 已在运行。");
+            }
+
             mutex.Dispose();
             return 0;
         }
@@ -61,6 +70,32 @@ internal static class Program
             // Keep the mutex alive for the lifetime of the process.
             GC.KeepAlive(mutex);
             mutex.Dispose();
+        }
+    }
+
+    private static bool SignalRunningInstance(string signalName)
+    {
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (true)
+            {
+                if (EventWaitHandle.TryOpenExisting(signalName, out var signal))
+                {
+                    using (signal)
+                    {
+                        return signal.Set();
+                    }
+                }
+
+                if (DateTime.UtcNow >= deadline) return false;
+                Thread.Sleep(100);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not signal the running instance: {ex.Message}");
+            return false;
         }
     }
 }

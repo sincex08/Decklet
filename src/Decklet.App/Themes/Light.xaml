@@ -24,7 +24,8 @@
     <!-- Text -->
     <SolidColorBrush x:Key="TextPrimaryBrush"   Color="#FF12141A"/>
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="#FF6A7280"/>
-    <SolidColorBrush x:Key="TextTertiaryBrush"  Color="#FF7F8794"/>
+    <!-- Hints: #7F8794 measured ≈3.6:1 on the card white — below WCAG AA (4.5:1). -->
+    <SolidColorBrush x:Key="TextTertiaryBrush"  Color="#FF5F6673"/>
 
     <!-- Accent (matches the blue/violet Decklet icon) -->
     <SolidColorBrush x:Key="AccentBrush"           Color="#FF5B5BF0"/>
@@ -35,7 +36,7 @@
     <!-- Status -->
     <SolidColorBrush x:Key="DangerBrush"     Color="#FFD93B3B"/>
     <SolidColorBrush x:Key="DangerSoftBrush" Color="#FFFCEBEB"/>
-    <SolidColorBrush x:Key="SuccessBrush"    Color="#FF14A05A"/>
+    <SolidColorBrush x:Key="SuccessBrush"    Color="#FF0F7A45"/>
     <SolidColorBrush x:Key="SuccessSoftBrush" Color="#FFE7F6EE"/>
 
     <!-- Inputs -->

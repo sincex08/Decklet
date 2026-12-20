@@ -63,7 +63,8 @@ public sealed class ConfigStore
         var temp = path + ".tmp";
         var json = JsonSerializer.Serialize(value, Json.Options);
         File.WriteAllText(temp, json);
-        if (File.Exists(path)) File.Delete(path);
-        File.Move(temp, path);
+        // Single replace call: the old delete-then-move pair left a moment with no
+        // settings file at all, which a concurrent reader saw as "missing → re-seed".
+        File.Move(temp, path, overwrite: true);
     }
 }

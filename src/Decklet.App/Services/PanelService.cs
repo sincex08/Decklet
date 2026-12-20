@@ -20,19 +20,35 @@ public sealed class PanelService
     private readonly ConfigStore _configStore;
     private readonly PluginHost _pluginHost;
     private readonly IHostServices _hostServices;
+    private readonly List<IActionProvider> _externalProviders = new();
 
     private Settings? _config;
     private PanelWindow? _panel;
+    private long _deactivatedCloseAt;
     private ForegroundInfo _lastForeground = new(IntPtr.Zero, string.Empty, string.Empty, false);
 
     /// <summary>Raised when the user changes the hotkey in settings so AppShell can re-register.</summary>
     public event EventHandler<string>? HotkeyChanged;
 
+    /// <summary>内置蓝牙剪贴板服务（非插件）；设置页经此访问同一实例。</summary>
+    public global::Decklet.Services.Cliphopper.ClipHopperService? ClipHopper { get; private set; }
+
+    /// <summary>由 App 在启动时注入蓝牙剪贴板服务实例（可空：测试/无蓝牙环境）。</summary>
+    public void AttachClipHopperService(global::Decklet.Services.Cliphopper.ClipHopperService service)
+        => ClipHopper = service;
+
+    /// <summary>
+    /// Set by AppShell to route <see cref="IHostServices.ShowNotificationAsync"/> to the
+    /// tray balloon instead of a modal dialog. Signature: (title, message). Must be
+    /// invoked on the UI thread.
+    /// </summary>
+    public Action<string, string>? BalloonNotifier { get; set; }
+
     public PanelService(ConfigStore configStore, PluginHost pluginHost)
     {
         _configStore = configStore;
         _pluginHost = pluginHost;
-        _hostServices = new AppHostServices();
+        _hostServices = new AppHostServices(this);
     }
 
     /// <summary>Currently configured hotkey string (e.g. <c>"Ctrl+Shift+Space"</c>).</summary>
@@ -58,6 +74,31 @@ public sealed class PanelService
 
     /// <summary>Enabled plugin action providers, one per panel button.</summary>
     public IReadOnlyDictionary<string, IActionProvider> ActionProviders => _pluginHost.ActionProviders;
+
+    /// <summary>
+    /// Registers a panel action contributed by an App-embedded module (not a plugin
+    /// assembly). Registered actions persist across <see cref="ReloadPlugins"/> and are
+    /// ordered together with plugin actions.
+    /// </summary>
+    public void RegisterExternalAction(IActionProvider provider)
+    {
+        var typeId = provider.Descriptor?.TypeId;
+        if (string.IsNullOrWhiteSpace(typeId))
+        {
+            Log.Warn("PanelService: external action has no TypeId; ignored.");
+            return;
+        }
+
+        if (_externalProviders.Any(p =>
+                string.Equals(p.Descriptor.TypeId, typeId, StringComparison.Ordinal)))
+        {
+            Log.Warn($"PanelService: duplicate external action TypeId '{typeId}' ignored.");
+            return;
+        }
+
+        _externalProviders.Add(provider);
+        Log.Info($"PanelService: external action '{typeId}' registered.");
+    }
 
     /// <summary>ConfigStore reference, exposed for the settings window.</summary>
     public ConfigStore ConfigStore => _configStore;
@@ -139,10 +180,10 @@ public sealed class PanelService
         // set while the UI stays responsive; a hotkey toggle arriving mid-reload would
         // otherwise throw on enumeration. Treat that instant as "no actions" — the next
         // toggle sees the rebuilt set.
-        IActionProvider[] snapshot;
+        List<IActionProvider> snapshot;
         try
         {
-            snapshot = _pluginHost.ActionProviders.Values.ToArray();
+            snapshot = _pluginHost.ActionProviders.Values.Concat(_externalProviders).ToList();
         }
         catch (InvalidOperationException)
         {
@@ -176,6 +217,39 @@ public sealed class PanelService
 
     // ── Panel toggle (hotkey handler) ─────────────────────────────────────────
 
+    /// <summary>
+    /// Makes the panel visible without ever closing an already-open one. Used by
+    /// paths where the user asked for the panel explicitly (second launch, tray),
+    /// as opposed to the hotkey's toggle semantics.
+    /// </summary>
+    public void Show()
+    {
+        // A tray click while the panel is open deactivates (and thereby closes) the
+        // panel BEFORE this call arrives, so a plain Toggle() would re-open it and
+        // the tray would lose its toggle semantics. Treat a just-collapsed panel as
+        // "was visible" and do nothing.
+        if (_deactivatedCloseAt > 0 && Environment.TickCount64 - _deactivatedCloseAt < 600)
+        {
+            _deactivatedCloseAt = 0;
+            return;
+        }
+
+        if (_panel is not null && _panel.IsVisible)
+        {
+            try
+            {
+                _panel.ForceForeground();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"PanelService: could not re-foreground the open panel: {ex.Message}");
+            }
+            return;
+        }
+
+        Toggle();
+    }
+
     public void Toggle()
     {
         if (_panel is not null && _panel.IsVisible)
@@ -201,6 +275,7 @@ public sealed class PanelService
         if (providers.Count == 0)
         {
             Log.Warn("PanelService: no enabled plugin actions to show.");
+            NotifyUser("Decklet", "面板没有可显示的按钮：请在「设置 → 插件」中启用至少一个插件。");
             return;
         }
 
@@ -217,6 +292,10 @@ public sealed class PanelService
             if (ReferenceEquals(_panel, sender))
             {
                 _panel = null;
+            }
+            if (sender is PanelWindow { ClosedByDeactivation: true })
+            {
+                _deactivatedCloseAt = Environment.TickCount64;
             }
         };
         _panel = opening;
@@ -273,6 +352,9 @@ public sealed class PanelService
             if (!result.Success)
             {
                 Log.Warn($"Action '{name}' failed: {result.Message}");
+                NotifyUser(name, string.IsNullOrWhiteSpace(result.Message)
+                    ? "执行失败，详情见日志。"
+                    : result.Message);
             }
             else if (!string.IsNullOrEmpty(result.Message))
             {
@@ -282,6 +364,43 @@ public sealed class PanelService
         catch (Exception ex)
         {
             Log.Error($"Action '{name}' threw exception.", ex);
+            NotifyUser(name, $"执行出错：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Non-blocking user feedback for things the user just triggered (a failed action,
+    /// an empty panel). Prefers the tray balloon; falls back to the log so nothing is
+    /// ever silently swallowed. Safe from any thread.
+    /// </summary>
+    public void NotifyUser(string title, string message)
+    {
+        var notifier = BalloonNotifier;
+        if (notifier is null)
+        {
+            Log.Info($"NotifyUser (no balloon): {title} — {message}");
+            return;
+        }
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            InvokeNotifier(notifier, title, message);
+            return;
+        }
+
+        dispatcher.BeginInvoke(new Action(() => InvokeNotifier(notifier, title, message)));
+    }
+
+    private static void InvokeNotifier(Action<string, string> notifier, string title, string message)
+    {
+        try
+        {
+            notifier(title, message);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("PanelService: balloon notifier failed.", ex);
         }
     }
 
@@ -308,6 +427,14 @@ public sealed class PanelService
         HotkeyChanged?.Invoke(this, newHotkey);
     }
 
+    /// <summary>
+    /// Tries to register <paramref name="hotkeyText"/> as the global hotkey right now
+    /// (restoring the previous one on failure) and reports whether it took effect.
+    /// Lets the settings window reject a conflicting combination before saving it.
+    /// Installed by AppShell; null in tests / before the shell exists.
+    /// </summary>
+    public Func<string, bool>? HotkeyValidator { get; set; }
+
     // ── IHostServices implementation ──────────────────────────────────────────
 
     /// <summary>
@@ -317,6 +444,10 @@ public sealed class PanelService
     /// </summary>
     private sealed class AppHostServices : IHostServices
     {
+        private readonly PanelService _owner;
+
+        public AppHostServices(PanelService owner) => _owner = owner;
+
         public IDeckletLogger Logger => _logger;
         private static readonly IDeckletLogger _logger = new DeckletLoggerAdapter();
 
@@ -355,16 +486,32 @@ public sealed class PanelService
 
         public Task ShowNotificationAsync(string title, string message)
         {
-            // Themed card dialog on the UI thread (replaces the old WinForms MessageBox
-            // that ran on a throwaway background thread and ignored the app theme).
             var dispatcher = System.Windows.Application.Current?.Dispatcher;
             if (dispatcher is null)
             {
                 return Task.CompletedTask;
             }
 
+            // Prefer the tray balloon (non-modal, theme-consistent); fall back to the
+            // themed card dialog when no tray icon is available (e.g. headless tests).
             return dispatcher.InvokeAsync(() =>
-                Decklet.App.Controls.ThemedMessageBox.Inform(null, title, message)).Task;
+            {
+                var notifier = _owner.BalloonNotifier;
+                if (notifier is not null)
+                {
+                    try
+                    {
+                        notifier(title, message);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error("PanelService: balloon notification failed.", ex);
+                    }
+                    return;
+                }
+
+                Decklet.App.Controls.ThemedMessageBox.Inform(null, title, message);
+            }).Task;
         }
 
         public Task<string?> ShowInputDialogAsync(string title, string? defaultValue = null)
@@ -459,8 +606,17 @@ internal static class ExplorerDirectoryReader
             };
             using var proc = System.Diagnostics.Process.Start(psi);
             if (proc is null) return null;
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            proc.WaitForExit(2000);
+            // Drain both pipes concurrently: a blocking ReadToEnd() on stdout alone
+            // deadlocks once the stderr pipe's buffer fills, and it never times out.
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            var stderr = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(3000))
+            {
+                try { proc.Kill(); } catch { /* already gone */ }
+                return null;
+            }
+            Task.WaitAll(stdout, stderr);
+            var output = stdout.Result.Trim();
             return string.IsNullOrEmpty(output) ? null : output;
         }
         catch

@@ -2,7 +2,9 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- 与 Decklet.Services.Cliphopper 对齐：WinRT（蓝牙）需要显式 Windows SDK 版本。 -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -36,6 +38,7 @@
     <ProjectReference Include="..\Decklet.Core\Decklet.Core.csproj" />
     <ProjectReference Include="..\Decklet.Contracts\Decklet.Contracts.csproj" />
     <ProjectReference Include="..\Decklet.Contracts.Wpf\Decklet.Contracts.Wpf.csproj" />
+    <ProjectReference Include="..\Decklet.Services.Cliphopper\Decklet.Services.Cliphopper.csproj" />
     <!-- v2: plugins are no longer linked into the app; they are seed folders / zips staged by build-plugins.ps1 -->
   </ItemGroup>
 

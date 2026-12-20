@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- WinRT (Windows.Devices.Bluetooth.Rfcomm) requires a Windows-SDK-pinned TFM. -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Decklet.Services.Cliphopper</RootNamespace>
+    <AssemblyName>Decklet.Services.Cliphopper</AssemblyName>
+    <Description>Decklet 蓝牙剪贴板常驻服务：RFCOMM 点对点同步文本与文件</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Decklet.Contracts\Decklet.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 单元测试需要触达 internal 的 FileReceiver 静态工具方法。 -->
+    <InternalsVisibleTo Include="Decklet.Services.Cliphopper.Tests" />
+  </ItemGroup>
+
+</Project>
