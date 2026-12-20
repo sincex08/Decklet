@@ -24,10 +24,10 @@ public sealed class CommandEntry
     /// <summary>Command text passed through to the shell, e.g. "start /b nginx".</summary>
     public string Command { get; set; } = string.Empty;
 
-    /// <summary>true → keep the terminal open after the command finishes (/k, -NoExit).</summary>
+    /// <summary>true �?keep the terminal open after the command finishes (/k, -NoExit).</summary>
     public bool KeepOpen { get; set; } = true;
 
-    /// <summary>true → launch elevated (UAC prompt).</summary>
+    /// <summary>true �?launch elevated (UAC prompt).</summary>
     public bool Elevated { get; set; }
 }
 
@@ -56,7 +56,7 @@ public static class CommandStore
     }
 
     /// <summary>
-    /// Loads the list. A missing file yields the seed example (the user's nginx case) so a
+    /// Loads the list. A missing file yields the seed example (a neutral example) so a
     /// fresh install shows a working, editable sample; a corrupt file falls back to empty.
     /// </summary>
     public static List<CommandEntry> Load()
@@ -108,15 +108,15 @@ public static class CommandStore
         File.WriteAllText(path, JsonSerializer.Serialize(entries, JsonOptions));
     }
 
-    /// <summary>The sample shipped on first run — mirrors the request that motivated the plugin.</summary>
+    /// <summary>The sample shipped on first run �?a harmless placeholder to edit.</summary>
     public static CommandEntry SeedEntry() => new()
     {
         Id = Guid.NewGuid().ToString("N"),
-        Name = "启动 nginx",
+        Name = "示例命令",
         Icon = "🟢",
-        Directory = @"F:\Dareway\nginx\nginx-1.29.7-yth-dev",
+        Directory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         Shell = "cmd",
-        Command = "start /b nginx",
+        Command = "echo hello from Decklet",
         KeepOpen = true,
         Elevated = false,
     };
