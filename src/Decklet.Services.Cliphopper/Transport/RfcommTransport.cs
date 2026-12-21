@@ -20,6 +20,7 @@ public sealed class RfcommTransport : ITransport
     private readonly CancellationTokenSource _cts = new();
     private readonly ReconnectPolicy _policy;
     private readonly Action<string> _log;
+    private string? _lastScanKey;
     private readonly object _gate = new();
 
     private RfcommServiceProvider? _provider;
@@ -110,7 +111,13 @@ public sealed class RfcommTransport : ITransport
 
     private async Task OutboundLoopAsync(RfcommServiceId serviceId)
     {
-        string selector = RfcommDeviceService.GetDeviceSelector(serviceId);
+        // 设备级枚举 + Uncached SDP 查询：服务级 AQS 条目是配对前创建的缓存，
+        // 其 Pairing.IsPaired 可能永远停留在 false，导致已配对设备被误跳过。
+        // 改为枚举蓝牙设备容器（与系统设置页一致的配对状态），再对其做实时
+        // 服务发现。
+        string selector = BluetoothDevice.GetDeviceSelector();
+        // 设备级枚举会把本机自己也列出来（条目名=计算机名），连接前需跳过。
+        string machineName = Environment.MachineName;
         int idleDelaySec = 3;
         while (!_cts.IsCancellationRequested)
         {
@@ -124,50 +131,137 @@ public sealed class RfcommTransport : ITransport
             }
 
             bool anyCandidate = false;
+            bool connected = false;
             try
             {
-                var services = await DeviceInformation.FindAllAsync(selector).AsTask(_cts.Token).ConfigureAwait(false);
-                foreach (var info in services)
+                var devices = await DeviceInformation.FindAllAsync(selector).AsTask(_cts.Token).ConfigureAwait(false);
+                var scanNames = new List<string>(devices.Count);
+                foreach (var info in devices)
                 {
-                    if (_cts.IsCancellationRequested)
+                    if (_cts.IsCancellationRequested || connected)
                     {
                         break;
                     }
-                    if (!info.Pairing.IsPaired)
+                    bool paired;
+                    try
                     {
-                        continue; // 只外连已配对设备
+                        // 音频类设备容器等特殊条目的 Pairing 属性可能为 null 甚至
+                        // 抛 NRE（WinRT 投影怪癖），不能直接 .IsPaired。
+                        paired = info.Pairing?.IsPaired == true;
                     }
+                    catch (Exception ex)
+                    {
+                        _log($"[decklet.cliphopper] 配对状态读取失败（{info.Name}）：{ex.Message}");
+                        continue;
+                    }
+                    string devName = string.IsNullOrWhiteSpace(info.Name) ? info.Id : info.Name;
+                    // 不再按 AEP 的 Pairing.IsPaired 预过滤：该属性在部分设备容器上
+                    // 谎报为 false（音频类容器怪癖），而系统 PnP 里配对实际存在。
+                    // SDP 过滤后候选基本只剩对端 Decklet；未配对时 ConnectAsync 会
+                    // 失败并留下明确报错，比静默跳过更有诊断价值。
+                    scanNames.Add(devName + (paired ? "" : "（未配对）"));
 
-                    var service = await RfcommDeviceService.FromIdAsync(info.Id).AsTask(_cts.Token).ConfigureAwait(false);
-                    if (service is null)
+                    BluetoothDevice? btDevice;
+                    try
+                    {
+                        btDevice = await BluetoothDevice.FromIdAsync(info.Id).AsTask(_cts.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        _log($"[decklet.cliphopper] 设备解析失败（{devName}）：{ex.Message}");
+                        continue;
+                    }
+                    if (btDevice is null)
                     {
                         continue; // 无权限或设备已失效
                     }
+                    if (!string.IsNullOrEmpty(btDevice.Name)
+                        && string.Equals(btDevice.Name, machineName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue; // 设备级枚举会把本机自己列出来，跳过
+                    }
 
-                    ulong address = service.Device?.BluetoothAddress ?? 0;
-                    string name = service.Device?.Name ?? info.Name;
+                    IReadOnlyList<RfcommDeviceService> services;
+                    try
+                    {
+                        // BluetoothCacheMode.Uncached：实时 SDP 查询，绕过配对前的服务缓存。
+                        // 该重载只按缓存模式取全部 RFCOMM 服务，需自行按 UUID 过滤。
+                        var result = await btDevice.GetRfcommServicesAsync(BluetoothCacheMode.Uncached)
+                            .AsTask(_cts.Token).ConfigureAwait(false);
+                        services = result.Services
+                            .Where(s => s.ServiceId?.Uuid == serviceId.Uuid)
+                            .ToList();
+                    }
+                    catch (Exception ex)
+                    {
+                        _log($"[decklet.cliphopper] 服务查询失败（{devName}）：{ex.Message}");
+                        continue;
+                    }
+                    if (services.Count == 0)
+                    {
+                        continue; // 对端未运行或未广播本服务
+                    }
                     anyCandidate = true;
 
-                    var socket = new StreamSocket();
-                    await socket
-                        .ConnectAsync(
-                            service.ConnectionHostName,
-                            service.ConnectionServiceName,
-                            SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication)
-                        .AsTask(_cts.Token)
-                        .ConfigureAwait(false);
-
-                    var conn = new TransportConnection(
-                        new DuplexWinrtStream(socket),
-                        BluetoothAddressUtil.FromUlong(address),
-                        string.IsNullOrWhiteSpace(name) ? BluetoothAddressUtil.FromUlong(address) : name,
-                        isIncoming: false)
+                    foreach (var service in services)
                     {
-                        OnClosed = OnConnectionClosed,
-                    };
-                    _policy.Reset();
-                    RegisterNewConnection(conn);
-                    break; // 一次循环只建一条外连
+                        if (_cts.IsCancellationRequested || connected)
+                        {
+                            break;
+                        }
+
+                        ulong address = service.Device?.BluetoothAddress ?? btDevice.BluetoothAddress;
+                        string name = string.IsNullOrWhiteSpace(service.Device?.Name) ? devName : service.Device!.Name;
+
+                        // WinRT 对空参数直接抛 NRE 且堆栈不指行号；先显式检查再调用。
+                        if (service.ConnectionHostName is null || service.ConnectionServiceName is null)
+                        {
+                            _log($"[decklet.cliphopper] 设备 {name} 的服务实例缺少连接信息，跳过。");
+                            continue;
+                        }
+
+                        var socket = new StreamSocket();
+                        try
+                        {
+                            await socket
+                                .ConnectAsync(
+                                    service.ConnectionHostName,
+                                    service.ConnectionServiceName,
+                                    SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication)
+                                .AsTask(_cts.Token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            _log($"[decklet.cliphopper] 连接 {name} 失败：{ex.Message}");
+                            try { socket.Dispose(); } catch { /* 清理忽略 */ }
+                            continue;
+                        }
+
+                        var conn = new TransportConnection(
+                            new DuplexWinrtStream(socket),
+                            BluetoothAddressUtil.FromUlong(address),
+                            string.IsNullOrWhiteSpace(name) ? BluetoothAddressUtil.FromUlong(address) : name,
+                            isIncoming: false)
+                        {
+                            OnClosed = OnConnectionClosed,
+                        };
+                        _policy.Reset();
+                        RegisterNewConnection(conn);
+                        connected = true; // 一次循环只建一条外连
+                        break;
+                    }
+                }
+
+                // 扫描可见性：候选集合变化才记日志，否则“空扫描”和“正在连接”
+                // 在日志里完全不可区分，两端排障时都是盲区。
+                string scanKey = string.Join("|", scanNames);
+                if (scanKey != _lastScanKey)
+                {
+                    _lastScanKey = scanKey;
+                    _log(scanNames.Count == 0
+                        ? "[decklet.cliphopper] 扫描：暂无广播本服务的已配对设备。"
+                        : $"[decklet.cliphopper] 扫描：发现 {scanNames.Count} 个广播设备（{string.Join("、", scanNames)}）。");
                 }
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -176,7 +270,8 @@ public sealed class RfcommTransport : ITransport
             }
             catch (Exception ex)
             {
-                _log($"[decklet.cliphopper] 外连尝试失败：{ex.Message}");
+                // 完整堆栈：空引用这类错误只看 Message 无法定位。
+                _log($"[decklet.cliphopper] 外连尝试失败：{ex}");
             }
 
             // With no paired candidate at all, back off instead of running a BLE
