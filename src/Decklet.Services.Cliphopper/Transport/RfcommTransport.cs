@@ -58,8 +58,10 @@ public sealed class RfcommTransport : ITransport
 
         _listener = new StreamSocketListener();
         _listener.ConnectionReceived += OnConnectionReceived;
+        // RFCOMM 监听必须以蓝牙服务 ID 字符串绑定；空字符串会被 OS 视为 IP 绑定，
+        // 而 IP StreamSocketListener 不接受蓝牙保护级别，会抛 E_INVALIDARG。
         await _listener
-            .BindServiceNameAsync(string.Empty, SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication)
+            .BindServiceNameAsync(serviceId.AsString(), SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication)
             .AsTask().ConfigureAwait(false);
         _provider.StartAdvertising(_listener);
         _log("[decklet.cliphopper] RFCOMM 服务端已开始广播。");
