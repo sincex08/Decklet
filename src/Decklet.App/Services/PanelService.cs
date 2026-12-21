@@ -352,7 +352,7 @@ public sealed class PanelService
             if (!result.Success)
             {
                 Log.Warn($"Action '{name}' failed: {result.Message}");
-                NotifyUser(name, string.IsNullOrWhiteSpace(result.Message)
+                ShowActionFailure(name, string.IsNullOrWhiteSpace(result.Message)
                     ? "执行失败，详情见日志。"
                     : result.Message);
             }
@@ -364,8 +364,37 @@ public sealed class PanelService
         catch (Exception ex)
         {
             Log.Error($"Action '{name}' threw exception.", ex);
-            NotifyUser(name, $"执行出错：{ex.Message}");
+            ShowActionFailure(name, $"执行出错：{ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// 用户刚触发的动作失败：托盘气泡短促且常被下一条顶掉，实测看不清；
+    /// 改用对话框呈现。异步续体可能不在 UI 线程，统一经 Dispatcher 展示。
+    /// </summary>
+    private void ShowActionFailure(string action, string message)
+    {
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+
+        void Show()
+        {
+            try
+            {
+                Controls.ThemedMessageBox.Inform(null, action, message, error: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("PanelService: failure dialog failed.", ex);
+            }
+        }
+
+        if (dispatcher is null || dispatcher.CheckAccess())
+        {
+            Show();
+            return;
+        }
+
+        dispatcher.BeginInvoke(new Action(Show));
     }
 
     /// <summary>

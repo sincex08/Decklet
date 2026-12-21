@@ -203,7 +203,7 @@ internal sealed class AppShell : IDisposable
             // NotifyIcon.ShowBalloonTip throws ArgumentException when the text is
             // empty, so fall back to the title text for empty messages.
             tray.BalloonTipText = string.IsNullOrWhiteSpace(message) ? tray.BalloonTipTitle : message;
-            tray.ShowBalloonTip(3000);
+            tray.ShowBalloonTip(6000);
         }
         catch (Exception ex)
         {

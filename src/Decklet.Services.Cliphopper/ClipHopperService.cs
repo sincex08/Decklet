@@ -561,15 +561,12 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
         var session = _session;
         if (session is null || !session.IsEstablished)
         {
-            // 校验类拒绝此前只写日志、面板不展示，用户端毫无感知；统一补弹气泡。
             error = "蓝牙剪贴板未连接设备。请先在设置中完成配对。";
-            _notify?.Invoke("文件未发送", error);
             return false;
         }
         if (paths.Count == 0)
         {
             error = "未选择任何文件。";
-            _notify?.Invoke("文件未发送", error);
             return false;
         }
 
@@ -579,13 +576,11 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
             if (!fi.Exists)
             {
                 error = $"文件不存在：{path}";
-                _notify?.Invoke("文件未发送", error);
                 return false;
             }
             if (fi.Length > _settings.Files.MaxFileSize)
             {
                 error = $"{fi.Name}（{fi.Length / 1024 / 1024.0:F1} MB）超过单文件上限 {_settings.Files.MaxFileSize / 1024 / 1024} MB。";
-                _notify?.Invoke("文件未发送", error);
                 return false;
             }
         }
