@@ -369,8 +369,9 @@ public sealed class PanelService
     }
 
     /// <summary>
-    /// 用户刚触发的动作失败：托盘气泡短促且常被下一条顶掉，实测看不清；
-    /// 改用对话框呈现。异步续体可能不在 UI 线程，统一经 Dispatcher 展示。
+    /// 用户刚触发的动作失败：托盘气泡短促且常被下一条顶掉、模态对话框无属主会锁死
+    /// 全部窗口且被置顶面板遮挡（两个方案都实测翻车）；改用置顶 Toast 呈现。
+    /// 异步续体可能不在 UI 线程，统一经 Dispatcher 展示。
     /// </summary>
     private void ShowActionFailure(string action, string message)
     {
@@ -380,11 +381,11 @@ public sealed class PanelService
         {
             try
             {
-                Controls.ThemedMessageBox.Inform(null, action, message, error: true);
+                Controls.ToastWindow.Show(action, message, error: true);
             }
             catch (Exception ex)
             {
-                Log.Error("PanelService: failure dialog failed.", ex);
+                Log.Error("PanelService: failure toast failed.", ex);
             }
         }
 
