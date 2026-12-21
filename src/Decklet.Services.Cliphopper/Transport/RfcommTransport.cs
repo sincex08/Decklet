@@ -48,8 +48,17 @@ public sealed class RfcommTransport : ITransport
         _started = true;
         try
         {
+            // SDP raw attribute values must be complete SDP data elements: the first
+            // byte is the element header — 0x25 = text string with 8-bit length —
+            // followed by the payload. Writing bare UTF-8 bytes makes the whole
+            // record malformed and StartAdvertising fails with 0xD000000D
+            // (STATUS_INVALID_PARAMETER from the SDP server), with no message text.
+            byte[] name = Encoding.UTF8.GetBytes("ClipHopper");
+            byte[] element = new byte[name.Length + 1];
+            element[0] = 0x25;
+            System.Buffer.BlockCopy(name, 0, element, 1, name.Length);
             _provider.SdpRawAttributes[0x0300] =
-                global::Windows.Security.Cryptography.CryptographicBuffer.CreateFromByteArray(Encoding.UTF8.GetBytes("ClipHopper"));
+                global::Windows.Security.Cryptography.CryptographicBuffer.CreateFromByteArray(element);
         }
         catch (Exception ex)
         {
