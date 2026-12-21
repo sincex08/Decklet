@@ -551,6 +551,10 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     {
         if (_suppressEvents) return;
 
+        // 主题是即时预览的：改过但还没保存就关闭时，OnClosed 要把主题回退到
+        // 磁盘上的值，所以任何一次主题改动都把「已保存」状态打回未保存。
+        _saved = false;
+
         var theme = ThemeComboBox.SelectedIndex switch
         {
             1 => AppTheme.Light,
@@ -843,10 +847,25 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
 
     // ── Save / Cancel / Apply ─────────────────────────────────────────────────
 
+    private bool _saving;
+
     private async void OnSaveClick(object sender, RoutedEventArgs e)
     {
-        if (await ApplyChangesAsync())
-            Close();
+        if (_saving) return; // 防止双击 / 连按 Enter 重入
+        _saving = true;
+        try
+        {
+            if (await ApplyChangesAsync())
+            {
+                // 保存后留在窗口：设置往往是一点一点改的，随时可再点保存。
+                // 状态栏提示由 StatusText 自带的定时器在 4 秒后自动清除。
+                StatusText = $"已保存 {DateTime.Now:HH:mm}";
+            }
+        }
+        finally
+        {
+            _saving = false;
+        }
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
