@@ -20,7 +20,8 @@ public sealed record SessionCallbacks(
     Action<ConnectionSession, string, long, long> OnFileProgress,                 // fileName, done, total
     Action<ConnectionSession, string, string> OnFileFailed,                       // fileName, reason
     Action<ConnectionSession, string> OnDisconnected,                             // reason
-    Action<ConnectionSession, string, string> OnError);                           // code, message
+    Action<ConnectionSession, string, string> OnError,                            // code, message
+    Action<ConnectionSession, byte[]>? OnClipboardImageReceived = null);          // pngBytes（剪贴板图片接收完成）
 
 /// <summary>
 /// 一条已建立（原始流）链路上的协议会话（设计文档 §7）：
@@ -80,6 +81,7 @@ public sealed class ConnectionSession : ISessionChannel, IDisposable
         _receiver = new FileReceiver(this, log);
         _receiver.FileProgress += (name, done, total) => _callbacks.OnFileProgress(this, name, done, total);
         _receiver.FileReceived += (path, size) => _callbacks.OnFileReceived(this, path, size);
+        _receiver.ClipboardImageReceived += png => _callbacks.OnClipboardImageReceived?.Invoke(this, png);
     }
 
     public TransportConnection Connection { get; }
@@ -565,6 +567,13 @@ public sealed class ConnectionSession : ISessionChannel, IDisposable
     {
         int fileId = Interlocked.Increment(ref _nextFileId);
         await FileSender.SendFileAsync(this, fileId, path, progress, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>发送剪贴板图片（内存字节）：复用文件分片协议，接收端写入剪贴板。</summary>
+    public async Task SendClipboardImageAsync(byte[] imageBytes, string fileName, Action<long, long>? progress, CancellationToken ct)
+    {
+        int fileId = Interlocked.Increment(ref _nextFileId);
+        await FileSender.SendImageAsync(this, fileId, imageBytes, fileName, progress, ct).ConfigureAwait(false);
     }
 
     // ---------------- 关闭 ----------------

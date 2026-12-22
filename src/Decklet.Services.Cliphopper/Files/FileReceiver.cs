@@ -9,7 +9,9 @@ namespace Decklet.Services.Cliphopper.Files;
 /// <summary>
 /// 接收端（设计文档 §6）：FILE_META 落地 .cliphopper-part → 分片追加（逐块 ACK）→
 /// FILE_DONE 重算 SHA-256 校验 → 改名到接收目录（重名加序号）→ 终 ACK。
-/// 会话中断时 AbortAll() 删除所有 part 文件。
+/// meta.clipboard = true 的传输是剪贴板图片：分片进内存不落盘，校验通过后
+/// 通过 ClipboardImageReceived 事件交给上层写入剪贴板。会话中断时 AbortAll()
+/// 释放所有未完成传输（删除 part 文件 / 丢弃内存缓冲）。
 /// </summary>
 public sealed class FileReceiver
 {
@@ -20,6 +22,8 @@ public sealed class FileReceiver
 
     public event Action<string, long, long>? FileProgress; // (fileName, receivedBytes, totalBytes)
     public event Action<string, long>? FileReceived;       // (finalPath, size)
+    /// <summary>剪贴板图片接收完成（PNG 字节），由上层写入本机剪贴板。</summary>
+    public event Action<byte[]>? ClipboardImageReceived;
 
     public FileReceiver(ISessionChannel session, Action<string> log)
     {
@@ -50,6 +54,18 @@ public sealed class FileReceiver
         {
             _log($"[decklet.cliphopper] 拒绝 FILE_META：同时接收的文件数已达上限 {MaxConcurrentFiles}。");
             await RejectAsync(meta.fileId, $"同时接收的文件过多（上限 {MaxConcurrentFiles}）。").ConfigureAwait(false);
+            return;
+        }
+
+        if (meta.clipboard)
+        {
+            // 剪贴板图片（内存模式）：不碰接收目录，分片写入内存缓冲，
+            // FILE_DONE 校验通过后交给 ClipboardImageReceived。
+            lock (_gate)
+            {
+                _states[meta.fileId] = new ReceiveState(meta, new MemoryStream());
+            }
+            _log($"[decklet.cliphopper] 开始接收远端图片：{meta.fileName}（{meta.size} 字节）");
             return;
         }
 
@@ -147,40 +163,64 @@ public sealed class FileReceiver
             state.Stream.Dispose();
 
             string actual;
+            byte[]? imageBytes = null;
             using (var sha = SHA256.Create())
-            await using (var fs = File.OpenRead(state.PartPath))
             {
-                actual = Convert.ToHexString(sha.ComputeHash(fs));
+                if (state.PartPath is null)
+                {
+                    // 剪贴板图片：内容在内存缓冲里，直接校验字节
+                    imageBytes = ((MemoryStream)state.Stream).ToArray();
+                    actual = Convert.ToHexString(sha.ComputeHash(imageBytes));
+                }
+                else
+                {
+                    await using (var fs = File.OpenRead(state.PartPath))
+                    {
+                        actual = Convert.ToHexString(sha.ComputeHash(fs));
+                    }
+                }
             }
 
             if (!string.Equals(actual, done.sha256, StringComparison.OrdinalIgnoreCase))
             {
-                File.Delete(state.PartPath);
+                if (state.PartPath is not null)
+                {
+                    File.Delete(state.PartPath);
+                }
                 lock (_gate)
                 {
                     _states.Remove(done.fileId);
                 }
                 await _session.WriteFrameAsync(new Frame(MessageType.Error,
                     Encoding.UTF8.GetBytes(PayloadJson.Serialize(new ErrorPayload(ErrorCodes.HashMismatch,
-                        "文件校验失败（SHA-256 不符），已删除不完整文件。")))), CancellationToken.None).ConfigureAwait(false);
+                        "内容校验失败（SHA-256 不符），已丢弃不完整内容。")))), CancellationToken.None).ConfigureAwait(false);
                 return;
             }
 
-            File.Move(state.PartPath, state.FinalPath);
+            lock (_gate)
+            {
+                _states.Remove(done.fileId);
+            }
+
+            if (imageBytes is not null)
+            {
+                _log($"[decklet.cliphopper] 图片接收完成：{state.Meta.fileName}（{state.Meta.size} 字节），写入剪贴板");
+                ClipboardImageReceived?.Invoke(imageBytes);
+                await AckAsync(done.fileId, -1).ConfigureAwait(false);
+                return;
+            }
+
+            File.Move(state.PartPath!, state.FinalPath!);
             try
             {
-                File.SetLastWriteTimeUtc(state.FinalPath, DateTimeOffset.FromUnixTimeSeconds(state.Meta.mtime).UtcDateTime);
+                File.SetLastWriteTimeUtc(state.FinalPath!, DateTimeOffset.FromUnixTimeSeconds(state.Meta.mtime).UtcDateTime);
             }
             catch
             {
                 // mtime 还原失败不影响文件本身
             }
-            lock (_gate)
-            {
-                _states.Remove(done.fileId);
-            }
             _log($"[decklet.cliphopper] 文件接收完成：{state.FinalPath}（{state.Meta.size} 字节）");
-            FileReceived?.Invoke(state.FinalPath, state.Meta.size);
+            FileReceived?.Invoke(state.FinalPath!, state.Meta.size);
             await AckAsync(done.fileId, -1).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -188,7 +228,10 @@ public sealed class FileReceiver
             try
             {
                 state.Stream.Dispose();
-                File.Delete(state.PartPath);
+                if (state.PartPath is not null)
+                {
+                    File.Delete(state.PartPath);
+                }
             }
             catch
             {
@@ -237,7 +280,10 @@ public sealed class FileReceiver
             }
             try
             {
-                File.Delete(state.PartPath);
+                if (state.PartPath is not null)
+                {
+                    File.Delete(state.PartPath);
+                }
             }
             catch
             {
@@ -314,10 +360,17 @@ public sealed class FileReceiver
             Stream = stream;
         }
 
+        /// <summary>剪贴板图片（内存模式）：不落盘，FinalPath/PartPath 为 null。</summary>
+        public ReceiveState(FileMetaPayload meta, MemoryStream stream)
+        {
+            Meta = meta;
+            Stream = stream;
+        }
+
         public FileMetaPayload Meta { get; }
-        public string FinalPath { get; }
-        public string PartPath { get; }
-        public FileStream Stream { get; }
+        public string? FinalPath { get; }
+        public string? PartPath { get; }
+        public Stream Stream { get; }
         public long ReceivedBytes { get; set; }
         public int ExpectedChunk { get; set; }
     }

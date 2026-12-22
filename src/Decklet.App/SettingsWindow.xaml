@@ -616,6 +616,19 @@
                                                   HorizontalAlignment="Left" VerticalAlignment="Center"
                                                   AutomationProperties.Name="自动同步文本"/>
                                     </Grid>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="230"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                                            <TextBlock Text="同步剪贴板图片" Style="{StaticResource FieldLabel}"/>
+                                            <TextBlock Text="复制图片时自动发送到对端（受文件大小上限约束）。" Style="{StaticResource FieldHint}" Margin="0"/>
+                                        </StackPanel>
+                                        <CheckBox Grid.Column="1" x:Name="ClipHopperSyncImagesToggle" Style="{StaticResource Switch}"
+                                                  HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                  AutomationProperties.Name="同步剪贴板图片"/>
+                                    </Grid>
                                 </StackPanel>
                             </Border>
 

@@ -1,25 +1,33 @@
 using System.Collections.Concurrent;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Windows.Media.Imaging;
 
 namespace Decklet.Services.Cliphopper.Clipboard;
 
 /// <summary>
 /// 剪贴板监听与写入（设计文档 §10）：
-/// 专用 STA 线程 + message-only 窗口 + AddClipboardFormatListener，只处理 CF_UNICODETEXT。
-/// 本机复制 → TextCopied 事件；远端写入 → WriteRemote。防回环以剪贴板序列号为准，
-/// 时间窗（默认 3s）只作为剪贴板管理器重写同样内容时的兜底，避免「远端写入后 3 秒内
-/// 用户复制了别的内容」被误吞。
+/// 专用 STA 线程 + message-only 窗口 + AddClipboardFormatListener。文本走 CF_UNICODETEXT，
+/// 图片走 WPF Clipboard API（读 GetImage → PNG 字节，写 SetImage）；剪贴板同时含文本与
+/// 图片时只同步文本。本机复制 → TextCopied / ImageCopied 事件；远端写入 → WriteRemote /
+/// WriteRemoteImage。防回环以剪贴板序列号为准，时间窗（默认 3s）只作为剪贴板管理器重写
+/// 同样内容时的兜底，避免「远端写入后 3 秒内用户复制了别的内容」被误吞。
 /// </summary>
 public sealed class ClipboardService : IDisposable
 {
     private const uint CF_UNICODETEXT = 13;
+    private const uint CF_DIB = 8;
+    private const uint CF_DIBV5 = 17;
     private const int WM_CLIPBOARDUPDATE = 0x031D;
     private const int WM_APP_DISPATCH = 0x8001; // WM_APP + 1
     private const int WM_QUIT = 0x0012;
     private static readonly IntPtr HWND_MESSAGE = new(-3);
 
     public event Action<string>? TextCopied;
+
+    /// <summary>本机复制了图片（PNG 字节，像素宽高）。文本优先：剪贴板同时含文本时不触发。</summary>
+    public event Action<byte[], int, int>? ImageCopied;
 
     private readonly ConcurrentQueue<Action> _dispatchQueue = new();
     private readonly ManualResetEventSlim _ready = new(false);
@@ -34,6 +42,9 @@ public sealed class ClipboardService : IDisposable
     private volatile bool _started;
     private uint _lastWriteSequence;
     private string? _lastRemoteText;
+    private string? _lastRemoteImageHash;
+    private string? _lastLocalImageHash;
+    private long _lastLocalImageAtMs;
     private long _lastRemoteWriteTicks;
     private int _ignoreRemoteForMs = 3000;
     private bool _disposed;
@@ -82,6 +93,20 @@ public sealed class ClipboardService : IDisposable
             Volatile.Write(ref _lastRemoteWriteTicks, Environment.TickCount64);
             _lastRemoteText = text;
             WriteClipboardNow(text);
+        });
+    }
+
+    /// <summary>远端图片写入本地剪贴板（跨线程安全；PNG 解码后 SetImage）。</summary>
+    public void WriteRemoteImage(byte[] png)
+    {
+        if (!_started || png is null || png.Length == 0)
+        {
+            return;
+        }
+        StaPost(() =>
+        {
+            Volatile.Write(ref _lastRemoteWriteTicks, Environment.TickCount64);
+            WriteImageClipboardNow(png);
         });
     }
 
@@ -239,24 +264,52 @@ public sealed class ClipboardService : IDisposable
 
             long last = Volatile.Read(ref _lastRemoteWriteTicks);
             long now = Environment.TickCount64;
-            if (!IsClipboardFormatAvailable(CF_UNICODETEXT))
+
+            // 文本优先：截图工具常同时放入文本与图片，只同步文本避免重复。
+            if (IsClipboardFormatAvailable(CF_UNICODETEXT))
+            {
+                var text = ReadClipboardNow();
+                if (string.IsNullOrEmpty(text))
+                {
+                    return;
+                }
+
+                if (last != 0 && now - last < _ignoreRemoteForMs
+                    && string.Equals(text, Volatile.Read(ref _lastRemoteText), StringComparison.Ordinal))
+                {
+                    return; // 剪贴板管理器重写了我们刚放入的远端文本：兜底防回环
+                }
+
+                TextCopied?.Invoke(text);
+                return;
+            }
+
+            // 无文本：尝试图片（CF_DIBV5 / CF_DIB / PNG 注册格式，WPF ContainsImage 一并检查）
+            var image = ReadImageNow();
+            if (image is null)
             {
                 return;
             }
 
-            var text = ReadClipboardNow();
-            if (string.IsNullOrEmpty(text))
-            {
-                return;
-            }
-
+            string hash = Sha256Hex(image.Value.Png);
             if (last != 0 && now - last < _ignoreRemoteForMs
-                && string.Equals(text, Volatile.Read(ref _lastRemoteText), StringComparison.Ordinal))
+                && string.Equals(hash, Volatile.Read(ref _lastRemoteImageHash), StringComparison.Ordinal))
             {
-                return; // 剪贴板管理器重写了我们刚放入的远端文本：兜底防回环
+                return; // 剪贴板管理器重写了我们刚放入的远端图片：兜底防回环
             }
 
-            TextCopied?.Invoke(text);
+            // 剪贴板通知偶发双触发（毫秒间隔）：同内容的图片短窗去重，避免重复发送。
+            var localHash = Volatile.Read(ref _lastLocalImageHash);
+            var localAt = Interlocked.Read(ref _lastLocalImageAtMs);
+            if (localAt != 0 && now - localAt < 2000
+                && string.Equals(hash, localHash, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            Volatile.Write(ref _lastLocalImageHash, hash);
+            Interlocked.Exchange(ref _lastLocalImageAtMs, now);
+            ImageCopied?.Invoke(image.Value.Png, image.Value.Width, image.Value.Height);
         }
         catch
         {
@@ -350,6 +403,60 @@ public sealed class ClipboardService : IDisposable
             Thread.Sleep(15);
         }
         return null;
+    }
+
+    /// <summary>
+    /// 读取剪贴板图片并编码为 PNG。必须在 STA 线程调用（WPF Clipboard API）。
+    /// 返回 PNG 字节与像素尺寸；无图片或读取失败返回 null。
+    /// </summary>
+    private (byte[] Png, int Width, int Height)? ReadImageNow()
+    {
+        if (!System.Windows.Clipboard.ContainsImage())
+        {
+            return null;
+        }
+        var source = System.Windows.Clipboard.GetImage();
+        if (source is null)
+        {
+            return null;
+        }
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(source));
+        using var ms = new MemoryStream();
+        encoder.Save(ms);
+        return (ms.ToArray(), source.PixelWidth, source.PixelHeight);
+    }
+
+    /// <summary>PNG → BitmapImage（OnLoad 解码后立即释放流）→ SetImage。必须在 STA 线程调用。</summary>
+    private void WriteImageClipboardNow(byte[] png)
+    {
+        try
+        {
+            var image = new System.Windows.Media.Imaging.BitmapImage();
+            using var ms = new MemoryStream(png);
+            image.BeginInit();
+            image.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            image.StreamSource = ms;
+            image.EndInit();
+            image.Freeze();
+            System.Windows.Clipboard.SetImage(image);
+            _lastWriteSequence = GetClipboardSequenceNumber();
+
+            // 兜底指纹：写完立刻从剪贴板读回再编码 PNG —— 与监听侧读路径完全一致，
+            // 剪贴板管理器保真重写时两侧哈希相同（拦截），用户复制新图时不同（放行）。
+            var readBack = ReadImageNow();
+            Volatile.Write(ref _lastRemoteImageHash, readBack is null ? null : Sha256Hex(readBack.Value.Png));
+        }
+        catch
+        {
+            // 图片解码或剪贴板写入失败：忽略（文本链路不受影响）
+        }
+    }
+
+    private static string Sha256Hex(byte[] data)
+    {
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        return Convert.ToHexString(sha.ComputeHash(data));
     }
 
     public void Stop()

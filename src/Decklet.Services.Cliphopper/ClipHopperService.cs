@@ -48,7 +48,7 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
     private volatile ConnectionSession? _session;
     private readonly ConcurrentDictionary<Guid, ConnectionSession> _pendingPairings = new();
     private readonly ConcurrentDictionary<Guid, (string DeviceName, string ConfirmCode)> _pendingPairingInfos = new();
-    private readonly ConcurrentQueue<string> _sendQueue = new();
+    private readonly ConcurrentQueue<SendItem> _sendQueue = new();
     private Task? _sendPump;
     private volatile bool _running;
     private ClipHopperState _state = ClipHopperState.Disabled;
@@ -58,6 +58,9 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
     private readonly ProgressTracker _sendTracker = new();
     private readonly ProgressTracker _receiveTracker = new();
     private readonly DateTime _startedAt = DateTime.Now;
+
+    /// <summary>发送队列条目：普通文件走 Path，剪贴板图片走 ImageBytes（内存）。</summary>
+    private sealed record SendItem(string? Path, byte[]? ImageBytes, string FileName, long Size);
 
     /// <summary>状态变化（设置页刷新）。</summary>
     public event EventHandler? StatusChanged;
@@ -109,6 +112,7 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
                 IgnoreRemoteForMs = snapshot.IgnoreRemoteForMs,
             };
             _clipboard.TextCopied += OnLocalTextCopied;
+            _clipboard.ImageCopied += OnLocalImageCopied;
             _clipboard.Start();
             if (!_clipboard.IsRunning)
             {
@@ -161,6 +165,7 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
         if (_clipboard is not null)
         {
             _clipboard.TextCopied -= OnLocalTextCopied;
+            _clipboard.ImageCopied -= OnLocalImageCopied;
             _clipboard.Dispose();
             _clipboard = null;
         }
@@ -199,6 +204,7 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
         if (_clipboard is not null)
         {
             _clipboard.TextCopied -= OnLocalTextCopied;
+            _clipboard.ImageCopied -= OnLocalImageCopied;
             _clipboard.Dispose();
             _clipboard = null;
         }
@@ -329,7 +335,8 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
             {
                 _logger.Error($"[decklet.cliphopper] 对端错误 {code}：{message}");
                 _notify?.Invoke("剪贴板同步提示", message);
-            });
+            },
+            OnClipboardImageReceived: (session, png) => OnRemoteClipboardImage(session, png));
 
         var session = new ConnectionSession(
             connection, _localDeviceId, _localDeviceName, AppVersion, snapshot, callbacks, m => _logger.Info(m));
@@ -512,6 +519,40 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
         _logger.Info($"[decklet.cliphopper] 已接收远端文本（{text.Length} 字符）并写入剪贴板。");
     }
 
+    // ---------------- 图片同步 ----------------
+
+    private void OnLocalImageCopied(byte[] png, int width, int height)
+    {
+        if (!_settings.Sync.AutoSync || !_settings.Sync.SyncImages || !_running)
+        {
+            return;
+        }
+        if (png.Length > _settings.Sync.MaxImageLength)
+        {
+            // 与文本不同：单次事件，提示一次不会刷屏，让用户知道为什么没同步。
+            _notify?.Invoke("图片未同步",
+                $"图片（{png.Length / 1024.0:F0} KB）超过图片同步上限 {_settings.Sync.MaxImageLength / 1024 / 1024} MB。");
+            return;
+        }
+        var session = _session;
+        if (session is null || !session.IsEstablished)
+        {
+            return;
+        }
+        var fileName = $"clipboard-{DateTime.Now:yyyyMMdd-HHmmss}.png";
+        _sendQueue.Enqueue(new SendItem(null, png, fileName, png.Length));
+        _logger.Info($"[decklet.cliphopper] 本机复制图片（{width}×{height}，{png.Length} 字节），入队发送。");
+        StartSendPump();
+    }
+
+    private void OnRemoteClipboardImage(ConnectionSession session, byte[] png)
+    {
+        _receiveTracker.OnProgress(png.Length, png.Length); // 完成也计入流量
+        _clipboard?.WriteRemoteImage(png);
+        _logger.Info($"[decklet.cliphopper] 已接收远端图片（{png.Length} 字节）并写入剪贴板。");
+        _notify?.Invoke("已接收远端图片", $"{png.Length / 1024.0:F0} KB，已写入本机剪贴板。");
+    }
+
     // ---------------- 配对裁决 ----------------
 
     public void TrustPairing(Guid requestId, bool trust)
@@ -587,7 +628,8 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
 
         foreach (var path in paths)
         {
-            _sendQueue.Enqueue(path);
+            var fi = new FileInfo(path);
+            _sendQueue.Enqueue(new SendItem(path, null, fi.Name, fi.Length));
         }
         StartSendPump();
         error = string.Empty;
@@ -608,24 +650,31 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
 
     private async Task SendPumpAsync()
     {
-        while (_sendQueue.TryDequeue(out var path))
+        while (_sendQueue.TryDequeue(out var item))
         {
             var session = _session;
             if (session is null || !session.IsEstablished || !_running)
             {
-                _sendQueue.Enqueue(path); // 放回，等待重连后继续
+                _sendQueue.Enqueue(item); // 放回，等待重连后继续
                 return;
             }
 
-            var fileName = Path.GetFileName(path);
-            long total = new FileInfo(path).Length;
-            _notify?.Invoke("正在发送", $"{fileName}（{total / 1024.0:F0} KB）");
+            _notify?.Invoke("正在发送", $"{item.FileName}（{item.Size / 1024.0:F0} KB）");
             try
             {
                 // Honour the stop token so a user-initiated stop surfaces as a quiet
                 // cancel rather than an ObjectDisposedException "发送失败" balloon.
-                await session.SendFileAsync(path, (done, t) => RecordSendProgress(done, t), _stoppingCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
-                _notify?.Invoke("文件已发送", fileName);
+                var token = _stoppingCts?.Token ?? CancellationToken.None;
+                if (item.ImageBytes is not null)
+                {
+                    await session.SendClipboardImageAsync(item.ImageBytes, item.FileName, (done, t) => RecordSendProgress(done, t), token).ConfigureAwait(false);
+                    _notify?.Invoke("图片已发送", item.FileName);
+                }
+                else
+                {
+                    await session.SendFileAsync(item.Path!, (done, t) => RecordSendProgress(done, t), token).ConfigureAwait(false);
+                    _notify?.Invoke("文件已发送", item.FileName);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -633,8 +682,8 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
             }
             catch (Exception ex)
             {
-                _logger.Error($"[decklet.cliphopper] 发送失败 {fileName}：{ex.Message}");
-                _notify?.Invoke("文件发送失败", $"{fileName}：{ex.Message}");
+                _logger.Error($"[decklet.cliphopper] 发送失败 {item.FileName}：{ex.Message}");
+                _notify?.Invoke("文件发送失败", $"{item.FileName}：{ex.Message}");
             }
         }
     }
@@ -643,13 +692,13 @@ public sealed class ClipHopperService : IDeckletBackgroundService, IDisposable
     {
         // 断连时清空滞留队列并提示（设计：未连接时提示，不做离线缓存）
         int drained = 0;
-        while (_sendQueue.TryDequeue(out var path))
+        while (_sendQueue.TryDequeue(out _))
         {
             drained++;
         }
         if (drained > 0)
         {
-            _notify?.Invoke("文件发送中止", $"连接断开，{drained} 个待发送文件已取消（{reason}）。");
+            _notify?.Invoke("文件发送中止", $"连接断开，{drained} 个待发送内容已取消（{reason}）。");
         }
     }
 

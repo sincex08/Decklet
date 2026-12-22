@@ -10,7 +10,14 @@
     <RootNamespace>Decklet.Services.Cliphopper</RootNamespace>
     <AssemblyName>Decklet.Services.Cliphopper</AssemblyName>
     <Description>Decklet 蓝牙剪贴板常驻服务：RFCOMM 点对点同步文本与文件</Description>
+    <!-- ClipboardService 用 WPF 位图 API 读/写剪贴板图片（GetImage / SetImage）。 -->
+    <UseWPF>true</UseWPF>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- WPF 启用后 SDK 的隐式 using 集不再含 System.IO，手动补回（Frame/FileSender 大量使用）。 -->
+    <Using Include="System.IO" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Decklet.Contracts\Decklet.Contracts.csproj" />

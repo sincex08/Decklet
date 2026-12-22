@@ -10,7 +10,9 @@ public sealed record TrustedPeer(string DeviceId, string DeviceName, DateTime Tr
 public sealed record SyncSettings(
     bool AutoSync = true,
     int MaxTextLength = 2 * 1024 * 1024,
-    int IgnoreRemoteForMs = 3000);
+    int IgnoreRemoteForMs = 3000,
+    bool SyncImages = true,
+    int MaxImageLength = 10 * 1024 * 1024);
 
 /// <summary>文件传输配置。</summary>
 public sealed record FileSettings(
@@ -49,6 +51,8 @@ public sealed record ClipHopperSettings(
         Sync.AutoSync,
         Sync.MaxTextLength,
         Sync.IgnoreRemoteForMs,
+        Sync.SyncImages,
+        Sync.MaxImageLength,
         Files.ReceiveDir,
         Files.MaxFileSize,
         Transport.ServiceUuid,
@@ -65,6 +69,8 @@ public sealed record ClipHopperSettingsSnapshot(
     bool AutoSync,
     int MaxTextLength,
     int IgnoreRemoteForMs,
+    bool SyncImages,
+    int MaxImageLength,
     string ReceiveDir,
     long MaxFileSize,
     string ServiceUuid,

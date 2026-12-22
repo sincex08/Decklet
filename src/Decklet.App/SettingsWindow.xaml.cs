@@ -935,7 +935,11 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
                 var updated = s with
                 {
                     Enabled = ClipHopperToggle.IsChecked == true,
-                    Sync = s.Sync with { AutoSync = ClipHopperAutoSyncToggle.IsChecked == true },
+                    Sync = s.Sync with
+                    {
+                        AutoSync = ClipHopperAutoSyncToggle.IsChecked == true,
+                        SyncImages = ClipHopperSyncImagesToggle.IsChecked == true,
+                    },
                     Files = s.Files with
                     {
                         ReceiveDir = ClipHopperDirBox.Text?.Trim() ?? string.Empty,
@@ -977,6 +981,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         {
             ClipHopperToggle.IsEnabled = false;
             ClipHopperAutoSyncToggle.IsEnabled = false;
+            ClipHopperSyncImagesToggle.IsEnabled = false;
             ClipHopperDirBox.IsEnabled = false;
             ClipHopperMaxSizeBox.IsEnabled = false;
             ClipHopperStatusText.Text = "服务未加载";
@@ -987,6 +992,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         _suppressEvents = true;
         ClipHopperToggle.IsChecked = s.Enabled;
         ClipHopperAutoSyncToggle.IsChecked = s.Sync.AutoSync;
+        ClipHopperSyncImagesToggle.IsChecked = s.Sync.SyncImages;
         ClipHopperDirBox.Text = s.Files.ReceiveDir;
         ClipHopperMaxSizeBox.Text =
             Math.Max(1, (int)Math.Ceiling(s.Files.MaxFileSize / 1024.0 / 1024.0)).ToString();

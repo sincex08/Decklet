@@ -56,42 +56,77 @@ public static class FileSender
         }
 
         var meta = new FileMetaPayload(fileId, Path.GetFileName(path), fi.Length, new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeSeconds());
+        await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, ChunkSize, useAsync: true);
+        await SendStreamAsync(session, fileId, meta, fs, fi.Length, progress, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 发送内存字节（剪贴板图片）：复用文件分片协议，meta 带 clipboard=true，
+    /// 接收端识别后写入剪贴板而非接收目录。
+    /// </summary>
+    public static async Task SendImageAsync(
+        ISessionChannel session,
+        int fileId,
+        byte[] imageBytes,
+        string fileName,
+        Action<long, long>? progress,
+        CancellationToken ct)
+    {
+        if (imageBytes.Length == 0)
+        {
+            throw new InvalidOperationException("图片内容为空。");
+        }
+        if (imageBytes.Length > session.Config.MaxFileSize)
+        {
+            throw new InvalidOperationException($"图片 {imageBytes.Length / 1024 / 1024.0:F1} MB 超过单文件上限 {session.Config.MaxFileSize / 1024 / 1024} MB。");
+        }
+
+        var meta = new FileMetaPayload(fileId, fileName, imageBytes.Length, DateTimeOffset.Now.ToUnixTimeSeconds(), clipboard: true);
+        await using var ms = new MemoryStream(imageBytes, writable: false);
+        await SendStreamAsync(session, fileId, meta, ms, imageBytes.Length, progress, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>FILE_META → 停等分片（64KB，逐块 ACK）→ FILE_DONE（含 SHA-256）→ 终 ACK。</summary>
+    private static async Task SendStreamAsync(
+        ISessionChannel session,
+        int fileId,
+        FileMetaPayload meta,
+        Stream source,
+        long total,
+        Action<long, long>? progress,
+        CancellationToken ct)
+    {
         try
         {
             await session.WriteFrameAsync(new Frame(MessageType.FileMeta, Encoding.UTF8.GetBytes(PayloadJson.Serialize(meta))), ct)
                 .ConfigureAwait(false);
 
-            long total = fi.Length;
             long sent = 0;
             int chunkIndex = 0;
             using var sha = System.Security.Cryptography.SHA256.Create();
-
-            await using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, ChunkSize, useAsync: true))
+            var buffer = new byte[ChunkSize];
+            while (true)
             {
-                var buffer = new byte[ChunkSize];
-                while (true)
+                int read = await source.ReadAsync(buffer.AsMemory(0, ChunkSize), ct).ConfigureAwait(false);
+                if (read <= 0)
                 {
-                    int read = await fs.ReadAsync(buffer.AsMemory(0, ChunkSize), ct).ConfigureAwait(false);
-                    if (read <= 0)
-                    {
-                        break;
-                    }
-
-                    sha.TransformBlock(buffer, 0, read, null, 0);
-
-                    var chunkPayload = new byte[8 + read];
-                    BitConverter.TryWriteBytes(chunkPayload.AsSpan(0, 4), fileId);
-                    BitConverter.TryWriteBytes(chunkPayload.AsSpan(4, 4), chunkIndex);
-                    Buffer.BlockCopy(buffer, 0, chunkPayload, 8, read);
-
-                    var waiter = session.RegisterAckWait(fileId, chunkIndex, ct);
-                    await session.WriteFrameAsync(new Frame(MessageType.FileChunk, chunkPayload), ct).ConfigureAwait(false);
-                    await session.WaitAckAsync(waiter, fileId, chunkIndex, ChunkAckTimeout, ct).ConfigureAwait(false);
-
-                    sent += read;
-                    chunkIndex++;
-                    progress?.Invoke(sent, total);
+                    break;
                 }
+
+                sha.TransformBlock(buffer, 0, read, null, 0);
+
+                var chunkPayload = new byte[8 + read];
+                BitConverter.TryWriteBytes(chunkPayload.AsSpan(0, 4), fileId);
+                BitConverter.TryWriteBytes(chunkPayload.AsSpan(4, 4), chunkIndex);
+                Buffer.BlockCopy(buffer, 0, chunkPayload, 8, read);
+
+                var waiter = session.RegisterAckWait(fileId, chunkIndex, ct);
+                await session.WriteFrameAsync(new Frame(MessageType.FileChunk, chunkPayload), ct).ConfigureAwait(false);
+                await session.WaitAckAsync(waiter, fileId, chunkIndex, ChunkAckTimeout, ct).ConfigureAwait(false);
+
+                sent += read;
+                chunkIndex++;
+                progress?.Invoke(sent, total);
             }
 
             sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
@@ -100,7 +135,7 @@ public static class FileSender
             await session.WriteFrameAsync(new Frame(MessageType.FileDone, Encoding.UTF8.GetBytes(PayloadJson.Serialize(done))), ct)
                 .ConfigureAwait(false);
             await session.WaitAckAsync(doneWaiter, fileId, -1, ChunkAckTimeout, ct).ConfigureAwait(false);
-            session.Log($"[decklet.cliphopper] 文件发送完成：{meta.fileName}（{total} 字节，{chunkIndex} 块）");
+            session.Log($"[decklet.cliphopper] 发送完成：{meta.fileName}（{total} 字节，{chunkIndex} 块）");
         }
         catch (Exception ex)
         {
