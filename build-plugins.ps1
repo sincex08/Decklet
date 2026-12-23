@@ -4,7 +4,7 @@
 
 param(
     # Publish folder whose plugins\seed directory the plugins are staged into.
-    # build-portable.ps1 (if still used) passes its self-contained output folder here.
+    # build-installer.ps1 passes its framework-dependent output folder here.
     [string]$PublishDir = (Join-Path $PSScriptRoot 'publish-framework-dependent')
 )
 $ErrorActionPreference = 'Stop'

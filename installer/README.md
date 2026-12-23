@@ -22,7 +22,7 @@ winget install JRSoftware.InnoSetup          # Inno Setup 6.5+，装到 %LOCALAP
 | 项目 | 取值 |
 |---|---|
 | 安装范围 | per-user，不需要管理员，不写 HKLM |
-| 安装目录 | `%LOCALAPPDATA%\Programs\Decklet`（不显示选目录页；需要自定义用 `/DIR="x:\path"`） |
+| 安装目录 | 默认 `%LOCALAPPDATA%\Programs\Decklet`；首次安装时显示"选择安装目录"页可改到任意目录（如 `F:\T-Tools\Decklet`），升级沿用上次目录不再询问；也可用 `/DIR="x:\path"` 指定 |
 | 选项 | 桌面快捷方式（默认不勾）、开机自启（默认勾，写 `HKCU\...\Run\Decklet`） |
 | 快捷方式 | 开始菜单：Decklet、Decklet 设置（`--settings`） |
 | 依赖 | .NET 10 Desktop Runtime：已安装则跳过；缺失时向导内从微软官方（`aka.ms` 直链）下载并静默安装，需联网 |
@@ -43,6 +43,7 @@ Decklet-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="autosta
 ```
 
 注意：开关拼写是 `/VERYSILENT`。`/TASKS=` 里 `!autostart` 表示取消该任务。缺运行时时静默模式会自动下载安装（不弹确认）。
+PowerShell 下带 `/DIR=` 时要把整个参数括起来：`"/DIR=F:\T-Tools\Decklet"`（`Start-Process -ArgumentList '/DIR="F:\x"'` 这种写法会把引号传坏，安装器以退出码 1 失败）。
 
 ## 调试"缺运行时"分支
 

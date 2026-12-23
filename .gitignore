@@ -4,11 +4,9 @@ obj/
 out/
 publish/
 
-# Publish artifacts (regenerate with build-installer.ps1 / build-plugins.ps1 / build-portable.ps1)
+# Publish artifacts (regenerate with build-installer.ps1 / build-plugins.ps1)
 publish-framework-dependent/
-publish-portable/
 plugins-dist/
-decklet-portable.zip
 installer/out/
 installer/out-test/
 
