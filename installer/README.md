@@ -1,0 +1,56 @@
+# Decklet 安装包
+
+`Decklet.iss` 是 [Inno Setup](https://jrsoftware.org/isinfo.php) 脚本，由仓库根目录的 `build-installer.ps1` 调用。
+产物：`installer\out\Decklet-Setup-<版本>.exe`（约 7 MB，framework-dependent，不捆绑 .NET 运行时）。
+
+## 构建
+
+```powershell
+winget install JRSoftware.InnoSetup          # Inno Setup 6.5+，装到 %LOCALAPPDATA%\Programs\Inno Setup 6
+# 简体中文语言包（非官方，Inno 不自带）：下载后放到 Inno Setup 目录的 Languages\ 下，保存为 UTF-8 with BOM
+#   https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_3/Files/Languages/Unofficial/ChineseSimplified.isl
+#   → %LOCALAPPDATA%\Programs\Inno Setup 6\Languages\ChineseSimplified.isl
+
+.\build-installer.ps1              # 发布 + 打包插件 + 编译安装包
+.\build-installer.ps1 -SkipPublish # 只重新编译安装包（改 .iss 后用）
+```
+
+版本号来自 `src/Decklet.App/Decklet.App.csproj` 的 `<Version>`（必须三段 `a.b.c`）。
+
+## 安装行为
+
+| 项目 | 取值 |
+|---|---|
+| 安装范围 | per-user，不需要管理员，不写 HKLM |
+| 安装目录 | `%LOCALAPPDATA%\Programs\Decklet`（不显示选目录页；需要自定义用 `/DIR="x:\path"`） |
+| 选项 | 桌面快捷方式（默认不勾）、开机自启（默认勾，写 `HKCU\...\Run\Decklet`） |
+| 快捷方式 | 开始菜单：Decklet、Decklet 设置（`--settings`） |
+| 依赖 | .NET 10 Desktop Runtime：已安装则跳过；缺失时向导内从微软官方（`aka.ms` 直链）下载并静默安装，需联网 |
+| 升级 | 同 AppId，沿用上次安装目录；若上次取消"开机自启"，会清掉上次写入的 Run 值 |
+| 卸载 | 先向运行中的实例发 `Decklet.exe --exit` 等其退出，再删文件/注册表/快捷方式；`%APPDATA%\Decklet`（设置、日志、插件、蓝牙配置）保留 |
+
+### 运行时检测顺序
+
+`DOTNET_ROOT` → 注册表 `HKLM\SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost\Path` → `C:\Program Files\dotnet` → `%LOCALAPPDATA%\Microsoft\dotnet`，
+任一根目录下存在 `shared\Microsoft.WindowsDesktop.App\<主版本.次版本.补丁>\PresentationFramework.dll` 即视为已安装
+（共享框架目录里没有 `Microsoft.WindowsDesktop.App.dll`，不能用它判断）。
+
+### 静默安装 / 卸载
+
+```powershell
+Decklet-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="autostart,desktopicon" /LOG="$env:TEMP\decklet-setup.log"
+"%LOCALAPPDATA%\Programs\Decklet\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+```
+
+注意：开关拼写是 `/VERYSILENT`。`/TASKS=` 里 `!autostart` 表示取消该任务。缺运行时时静默模式会自动下载安装（不弹确认）。
+
+## 调试"缺运行时"分支
+
+不用卸载本机的 .NET，用 ISPP 宏覆盖编译一个测试包即可：
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=1.0.0 /DSourceDir=..\publish-framework-dependent `
+    /DRuntimeMajor=99 "/DRuntimeUrl=https://invalid.invalid/runtime.exe" /Oout-test /FDecklet-Setup-test Decklet.iss
+```
+
+`RuntimeMajor=99` 让检测必失败；无效 URL 让下载失败并中止安装（什么都不写）。换回真实 URL 即可测试完整下载安装流程。

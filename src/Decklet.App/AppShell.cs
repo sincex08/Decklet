@@ -40,6 +40,8 @@ internal sealed class AppShell : IDisposable
     public const string ActivateSignalName = @"Global\Decklet_ActivateSignal";
     /// <summary>Second instance launched with <c>--settings</c> sets this to open the settings window.</summary>
     public const string SettingsSignalName = @"Global\Decklet_SettingsSignal";
+    /// <summary>Second instance launched with <c>--exit</c> sets this to shut the app down (used by the uninstaller).</summary>
+    public const string ExitSignalName = @"Global\Decklet_ExitSignal";
 
     private IntPtr _hwnd;
     private IntPtr _hInstance;
@@ -49,6 +51,8 @@ internal sealed class AppShell : IDisposable
     private RegisteredWaitHandle? _activateRegistration;
     private EventWaitHandle? _settingsSignal;
     private RegisteredWaitHandle? _settingsRegistration;
+    private EventWaitHandle? _exitSignal;
+    private RegisteredWaitHandle? _exitRegistration;
 
     private NotifyIcon? _tray;
     private ContextMenu? _trayMenu;
@@ -181,6 +185,25 @@ internal sealed class AppShell : IDisposable
         catch (Exception ex)
         {
             Log.Warn($"AppShell: could not listen for --settings requests: {ex.Message}");
+        }
+
+        try
+        {
+            _exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, ExitSignalName);
+            _exitRegistration = ThreadPool.RegisterWaitForSingleObject(
+                _exitSignal,
+                (_, _) => Dispatch(() =>
+                {
+                    Log.Info("AppShell: a second instance asked us to exit (--exit).");
+                    ExitRequested?.Invoke();
+                }),
+                null,
+                Timeout.Infinite,
+                executeOnlyOnce: false);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"AppShell: could not listen for --exit requests: {ex.Message}");
         }
     }
 
@@ -663,6 +686,10 @@ internal sealed class AppShell : IDisposable
             _settingsRegistration = null;
             _settingsSignal?.Dispose();
             _settingsSignal = null;
+            _exitRegistration?.Unregister(null);
+            _exitRegistration = null;
+            _exitSignal?.Dispose();
+            _exitSignal = null;
 
             UnregisterHotKey(_hwnd, HotkeyId);
 

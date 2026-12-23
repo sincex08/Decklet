@@ -1,10 +1,10 @@
 # Builds the four Decklet v2 plugins, stages them as seed plugins under the
 # framework-dependent publish folder, and packs one distributable zip per plugin.
-# Safe to run before build-exe.ps1: missing publish dirs are created on demand.
+# Safe to run before build-installer.ps1: missing publish dirs are created on demand.
 
 param(
     # Publish folder whose plugins\seed directory the plugins are staged into.
-    # build-portable.ps1 passes its self-contained output folder here.
+    # build-portable.ps1 (if still used) passes its self-contained output folder here.
     [string]$PublishDir = (Join-Path $PSScriptRoot 'publish-framework-dependent')
 )
 $ErrorActionPreference = 'Stop'

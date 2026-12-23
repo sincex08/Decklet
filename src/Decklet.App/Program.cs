@@ -20,15 +20,6 @@ internal static class Program
         // the loader fail with "side-by-side configuration is incorrect".
         DpiAwareness.EnablePerMonitorV2();
 
-        // Runtime pre-check (publish builds only)
-#if PUBLISH_RUNTIME_CHECK
-        if (!RuntimeGuard.IsRuntimeInstalled())
-        {
-            RuntimeGuard.ShowMissingRuntimeDialog();
-            return 1;
-        }
-#endif
-
         // Bootstrap logging before anything else so we can record startup failures.
         var dataDir = DataPaths.Resolve();
         Log.Init(dataDir);
@@ -37,16 +28,31 @@ internal static class Program
         var mutex = new Mutex(initiallyOwned: true, name: SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {
-            // Another instance is already running: nudge it (it shows a tray balloon)
-            // and exit. `--settings` asks that instance to open its settings window
-            // instead (Start-menu "Decklet 设置" shortcut / troubleshooting). Only fall
-            // back to a message box if the running instance has not created its signal
-            // yet (e.g. it is still starting up).
             var wantSettings = args.Any(a => a.Equals("--settings", StringComparison.OrdinalIgnoreCase));
-            Log.Info($"Another Decklet instance is already running; exiting (settings={(wantSettings ? 1 : 0)}).");
-            if (!SignalRunningInstance(wantSettings ? AppShell.SettingsSignalName : AppShell.ActivateSignalName))
+            var wantExit = args.Any(a => a.Equals("--exit", StringComparison.OrdinalIgnoreCase));
+            Log.Info($"Another Decklet instance is already running; exiting (settings={(wantSettings ? 1 : 0)}, exit={(wantExit ? 1 : 0)}).");
+            var signalName = wantExit ? AppShell.ExitSignalName
+                : wantSettings ? AppShell.SettingsSignalName
+                : AppShell.ActivateSignalName;
+            var signaled = SignalRunningInstance(signalName);
+            if (!signaled && !wantExit)
             {
                 NativeNotify.ShowInfo("Decklet", "Decklet 已在运行。");
+            }
+
+            if (wantExit && signaled)
+            {
+                // The uninstaller runs us with "waituntilterminated": block until the
+                // running instance has actually released the mutex (max 10 s), so the
+                // files it locks are free by the time we return.
+                try
+                {
+                    mutex.WaitOne(TimeSpan.FromSeconds(10));
+                }
+                catch (AbandonedMutexException)
+                {
+                    // The other process exited without releasing cleanly — it is gone all the same.
+                }
             }
 
             mutex.Dispose();

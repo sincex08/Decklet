@@ -10,11 +10,14 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>Decklet.App</RootNamespace>
     <AssemblyName>Decklet</AssemblyName>
+    <!-- 版本号单一来源：安装器（installer\Decklet.iss）与发布脚本都从这里读取。 -->
     <Version>1.0.0</Version>
     <Product>Decklet</Product>
     <Description>Lightweight, offline, plugin-based Windows action panel</Description>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- 安装包只保留简体中文资源（WPF-UI / WindowsBase 等的 11 种其他语言卫星程序集不再发布，约省 15 MB）。 -->
+    <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <!-- app.manifest is intentionally NOT embedded: a manifest with a
          Microsoft.Windows.Common-Controls dependency inside a single-file publish
          makes the loader fail with "side-by-side configuration is incorrect".
