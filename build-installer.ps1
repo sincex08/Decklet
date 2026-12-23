@@ -85,6 +85,11 @@ if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 $setup = Join-Path $installerDir "out\Decklet-Setup-$version.exe"
 if (-not (Test-Path $setup)) { throw "Expected setup not produced: $setup" }
 
+# ISCC 先写出带 Inno 默认图标的 loader stub，最后才把 SetupIconFile 替换进去。若资源管理器
+# 恰好在编译期间扫描了 out 目录，会把这个中间态的图标缓存下来（F5 不会刷新）。改一次
+# LastWriteTime 可让图标缓存按新时间戳重新提取。
+(Get-Item $setup).LastWriteTime = Get-Date
+
 Write-Host ""
 Write-Host "=== Installer complete ==="
 $folderSize = [math]::Round((Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
