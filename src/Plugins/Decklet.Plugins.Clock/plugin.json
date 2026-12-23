@@ -1,7 +1,7 @@
 {
   "id": "decklet.clock",
   "name": "时间助手",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Decklet",
   "description": "把当前时间复制到剪贴板",
   "minHostVersion": "1.0.0",

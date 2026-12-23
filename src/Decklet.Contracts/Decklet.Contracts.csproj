@@ -11,7 +11,7 @@
 
     <!-- NuGet packaging metadata (for local SDK distribution) -->
     <PackageId>Decklet.Contracts</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Authors>Decklet</Authors>
     <PackageDescription>Decklet plugin SDK contracts. Reference this package to write Decklet plugins.</PackageDescription>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

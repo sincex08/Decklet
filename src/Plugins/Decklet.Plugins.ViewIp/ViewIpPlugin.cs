@@ -10,7 +10,7 @@ public sealed class ViewIpPlugin : IDeckletPlugin, IPluginSettingsViewProvider
     public PluginMetadata Metadata { get; } = new(
         Id: "decklet.viewip",
         Name: "查看本机 IP",
-        Version: "1.0.0",
+        Version: "1.0.1",
         Author: "Decklet",
         Description: "在一个终端窗口里查看本机网络配置",
         MinHostVersion: "1.0.0",

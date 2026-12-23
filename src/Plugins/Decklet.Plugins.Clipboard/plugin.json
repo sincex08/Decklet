@@ -1,7 +1,7 @@
 {
   "id": "decklet.clipboard",
   "name": "剪贴板工具",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Decklet",
   "description": "查看并复制当前剪贴板文本",
   "minHostVersion": "1.0.0",

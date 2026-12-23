@@ -1,7 +1,7 @@
 {
   "id": "decklet.viewip",
   "name": "查看本机 IP",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Decklet",
   "description": "在一个终端窗口里查看本机网络配置",
   "minHostVersion": "1.0.0",

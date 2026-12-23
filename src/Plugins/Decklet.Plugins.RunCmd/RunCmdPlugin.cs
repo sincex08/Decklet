@@ -13,7 +13,7 @@ public sealed class RunCmdPlugin : IDeckletPlugin, IPluginSettingsViewProvider
     public PluginMetadata Metadata { get; } = new(
         Id: "decklet.runcmd",
         Name: "目录命令",
-        Version: "1.0.0",
+        Version: "1.0.1",
         Author: "Decklet",
         Description: "在配置好的目录里执行预设命令（如启动 nginx），支持 cmd / PowerShell、保持打开与提权",
         MinHostVersion: "1.0.0",

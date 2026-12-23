@@ -10,7 +10,7 @@ public sealed class ClipboardPlugin : IDeckletPlugin, IPluginSettingsViewProvide
     public PluginMetadata Metadata { get; } = new(
         Id: "decklet.clipboard",
         Name: "剪贴板工具",
-        Version: "1.0.0",
+        Version: "1.0.1",
         Author: "Decklet",
         Description: "查看并复制当前剪贴板文本",
         MinHostVersion: "1.0.0",

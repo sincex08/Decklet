@@ -10,7 +10,7 @@ public sealed class ClockPlugin : IDeckletPlugin, IPluginSettingsViewProvider
     public PluginMetadata Metadata { get; } = new(
         Id: "decklet.clock",
         Name: "时间助手",
-        Version: "1.0.0",
+        Version: "1.0.1",
         Author: "Decklet",
         Description: "把当前时间复制到剪贴板",
         MinHostVersion: "1.0.0",

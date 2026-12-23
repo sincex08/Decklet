@@ -1,7 +1,7 @@
 ; Decklet 安装脚本（Inno Setup 6.5+）
 ;
 ; 由 build-installer.ps1 调用：
-;   ISCC.exe /DAppVersion=1.0.0 /DSourceDir=..\publish-framework-dependent Decklet.iss
+;   ISCC.exe /DAppVersion=1.0.1 /DSourceDir=..\publish-framework-dependent Decklet.iss
 ;
 ; 目标机器只需 .NET 10 Desktop Runtime；缺失时安装向导在线下载并静默安装（需联网）。
 ; 安装模式 per-user（不需要管理员），安装到 %LOCALAPPDATA%\Programs\Decklet。

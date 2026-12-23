@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Runtime.Loader;
 using System.Text;
 using System.Text.Json;
@@ -59,6 +60,12 @@ public sealed class PluginHost : IDisposable
     private const string PendingDeleteFileName = "pending-delete.json";
     /// <summary>Folder names of seed plugins the user uninstalled; never re-seeded afterwards.</summary>
     private const string RemovedSeedsFileName = "seed-removed.json";
+    /// <summary>
+    /// Content hash of every plugin folder the seed copied, keyed by folder name. Lets a
+    /// later build tell an untouched seed copy (safe to refresh) from one the user edited
+    /// or installed by hand (keep).
+    /// </summary>
+    private const string SeedManifestFileName = "seed-manifest.json";
 
     private readonly string _pluginsRootDir;
     private readonly object _gate = new();
@@ -361,9 +368,12 @@ public sealed class PluginHost : IDisposable
     /// Copies plugin folders from the seed locations into <c>&lt;pluginsRootDir&gt;/</c> and
     /// creates enabled.json containing only <c>decklet.viewip</c> when it does not exist.
     /// Runs on every discovery so plugins added to the seed by a newer build reach existing
-    /// installs too; existing folders are never overwritten and folders the user uninstalled
-    /// (recorded in <c>seed-removed.json</c>) stay removed. The <c>.seeded</c> marker is kept
-    /// for diagnostics only.
+    /// installs too. An installed seed plugin is refreshed when the shipped copy has a
+    /// higher version, or the same version with different content while the installed
+    /// folder is still the untouched copy a previous seed wrote (see
+    /// <see cref="DecideSeedUpdate"/>); a folder the user modified or installed by hand is
+    /// kept, as is one the user uninstalled (recorded in <c>seed-removed.json</c>). The
+    /// <c>.seeded</c> marker is kept for diagnostics only.
     /// </summary>
     public void SeedPreinstalledPlugins()
     {
@@ -373,17 +383,11 @@ public sealed class PluginHost : IDisposable
         {
             Directory.CreateDirectory(_pluginsRootDir);
 
-            // Preinstalled plugins are staged next to the executable by build-plugins.ps1
-            // (<exe dir>/plugins/seed/*), while a portable data folder may carry its own
-            // seed as well. Scan both so a clean install actually seeds the plugins.
-            var seedDirs = new[]
-            {
-                Path.Combine(_pluginsRootDir, "seed"),
-                Path.Combine(AppContext.BaseDirectory, "plugins", "seed"),
-            };
             var removed = ReadRemovedSeeds();
+            var records = ReadSeedRecords();
+            var recordsChanged = false;
 
-            foreach (var seedDir in seedDirs)
+            foreach (var seedDir in GetSeedDirectories())
             {
                 if (!Directory.Exists(seedDir))
                     continue;
@@ -398,24 +402,62 @@ public sealed class PluginHost : IDisposable
                     }
 
                     var target = Path.Combine(_pluginsRootDir, name);
-                    if (Directory.Exists(target))
-                    {
-                        Log.Info($"Seed plugin '{name}' skipped: already installed.");
-                        continue;
-                    }
-
+                    var freshCopy = false;
                     try
                     {
-                        CopyDirectory(dir, target);
-                        Log.Info($"Seeded plugin '{name}' from {dir} → {target}");
+                        if (!Directory.Exists(target))
+                        {
+                            freshCopy = true;
+                            CopyDirectory(dir, target);
+                            freshCopy = false;
+                            Log.Info($"Seeded plugin '{name}' from {dir} → {target}");
+                            records[name] = ComputeDirectoryHash(dir);
+                            recordsChanged = true;
+                            continue;
+                        }
+
+                        var seedHash = ComputeDirectoryHash(dir);
+                        var decision = DecideSeedUpdate(dir, target, seedHash, records, out var reason);
+                        switch (decision)
+                        {
+                            case SeedDecision.Keep:
+                                Log.Info($"Seed plugin '{name}' kept: {reason}.");
+                                continue;
+
+                            case SeedDecision.Replace when _plugins.ContainsKey(InstalledPluginId(target, name)):
+                                // Seeding also runs on in-session reloads; never pull a plugin's
+                                // files out from under a live assembly.
+                                Log.Info($"Seed plugin '{name}' has an update ({reason}); applied on next launch.");
+                                continue;
+
+                            case SeedDecision.Replace:
+                                if (!TryReplaceWithSeed(dir, target))
+                                    continue;
+                                Log.Info($"Seed plugin '{name}' updated ({reason}).");
+                                break;
+
+                            default:
+                                // Up to date; remember the hash so a later build can tell this
+                                // untouched copy from one the user edited.
+                                if (!string.Equals(records.GetValueOrDefault(name), seedHash, StringComparison.OrdinalIgnoreCase))
+                                    Log.Info($"Seed plugin '{name}' is up to date.");
+                                break;
+                        }
+
+                        records[name] = seedHash;
+                        recordsChanged = true;
                     }
                     catch (Exception ex)
                     {
                         Log.Warn($"Could not seed plugin '{name}': {ex.Message}");
-                        TryDeleteDirectoryRecursive(target, out _);
+                        if (freshCopy)
+                            TryDeleteDirectoryRecursive(target, out _);
                     }
                 }
             }
+
+            if (recordsChanged)
+                WriteSeedRecords(records);
 
             var enabledPath = Path.Combine(_pluginsRootDir, EnabledFileName);
             if (!File.Exists(enabledPath))
@@ -467,11 +509,7 @@ public sealed class PluginHost : IDisposable
         try
         {
             var name = Path.GetFileName(pluginDir.TrimEnd(Path.DirectorySeparatorChar));
-            var isSeed = new[]
-            {
-                Path.Combine(_pluginsRootDir, "seed"),
-                Path.Combine(AppContext.BaseDirectory, "plugins", "seed"),
-            }.Any(seedDir => Directory.Exists(Path.Combine(seedDir, name)));
+            var isSeed = GetSeedDirectories().Any(seedDir => Directory.Exists(Path.Combine(seedDir, name)));
             if (!isSeed && add) return;
 
             var removed = ReadRemovedSeeds();
@@ -488,6 +526,209 @@ public sealed class PluginHost : IDisposable
         {
             Log.Warn($"Could not record removed seed plugin: {ex.Message}");
         }
+    }
+
+    // ── Seed bookkeeping ────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Where preinstalled plugins are staged: next to the executable by build-plugins.ps1
+    /// (<c>&lt;exe dir&gt;/plugins/seed/*</c>), and optionally inside a portable data
+    /// folder (<c>&lt;pluginsRoot&gt;/seed</c>). Both are scanned so a clean install
+    /// actually seeds the plugins.
+    /// </summary>
+    private string[] GetSeedDirectories() => new[]
+    {
+        Path.Combine(_pluginsRootDir, "seed"),
+        Path.Combine(AppContext.BaseDirectory, "plugins", "seed"),
+    };
+
+    private enum SeedDecision { UpToDate, Replace, Keep }
+
+    /// <summary>
+    /// Decides whether the seed copy in <paramref name="seedDir"/> should replace the
+    /// installed folder <paramref name="installedDir"/>. Identical content is up to date.
+    /// Otherwise the seed wins when its version is higher; the installed copy wins when its
+    /// version is higher (the user installed a newer build by hand). With the version
+    /// unchanged the seed still wins if the installed folder is the untouched copy a
+    /// previous seed wrote — its content hash is on record — but a folder the user edited
+    /// or installed by hand is kept. <paramref name="reason"/> describes the outcome.
+    /// </summary>
+    private static SeedDecision DecideSeedUpdate(
+        string seedDir,
+        string installedDir,
+        string seedHash,
+        IReadOnlyDictionary<string, string> records,
+        out string reason)
+    {
+        var installedHash = ComputeDirectoryHash(installedDir);
+        if (string.Equals(installedHash, seedHash, StringComparison.OrdinalIgnoreCase))
+        {
+            reason = "identical content";
+            return SeedDecision.UpToDate;
+        }
+
+        var seedVersion = TryReadVersion(Path.Combine(seedDir, "plugin.json"));
+        var installedVersion = TryReadVersion(Path.Combine(installedDir, "plugin.json")) ?? new Version(0, 0, 0);
+
+        if (seedVersion is not null && seedVersion < installedVersion)
+        {
+            reason = $"installed version {installedVersion} is newer than {seedVersion}";
+            return SeedDecision.Keep;
+        }
+
+        if (seedVersion is not null && seedVersion > installedVersion)
+        {
+            reason = $"version {installedVersion} → {seedVersion}";
+            return SeedDecision.Replace;
+        }
+
+        if (string.Equals(
+                records.GetValueOrDefault(Path.GetFileName(installedDir)),
+                installedHash,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            reason = $"content changed, version {installedVersion} unchanged";
+            return SeedDecision.Replace;
+        }
+
+        reason = "the installed copy was modified or installed by hand";
+        return SeedDecision.Keep;
+    }
+
+    /// <summary>
+    /// Swaps <paramref name="installedDir"/> for the seed copy in <paramref name="seedDir"/>.
+    /// The old folder is deleted with retries; if Windows still holds a file it is moved to
+    /// %TEMP% and scheduled for deletion like an uninstall. Returns false and leaves the
+    /// installed folder alone when the swap could not be done.
+    /// </summary>
+    private bool TryReplaceWithSeed(string seedDir, string installedDir)
+    {
+        if (!TryDeleteDirectoryRecursive(installedDir, out var deleteError))
+        {
+            if (!TryMoveToPendingDelete(installedDir, out var pendingPath))
+            {
+                Log.Warn($"Seed update: could not remove '{installedDir}' ({deleteError}); keeping it.");
+                return false;
+            }
+
+            AddPendingDelete(pendingPath);
+        }
+
+        try
+        {
+            CopyDirectory(seedDir, installedDir);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Seed update: could not copy '{seedDir}' → '{installedDir}': {ex.Message}");
+            TryDeleteDirectoryRecursive(installedDir, out _);
+            return false;
+        }
+    }
+
+    /// <summary>The manifest id of an installed plugin folder, or the folder name when unreadable.</summary>
+    private static string InstalledPluginId(string installedDir, string fallback)
+    {
+        try
+        {
+            var manifestPath = Path.Combine(installedDir, "plugin.json");
+            return File.Exists(manifestPath) ? ReadManifest(manifestPath).Id.Trim() : fallback;
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+
+    /// <summary>Parses <c>plugin.json</c>'s <c>version</c>; null when absent or not a version.</summary>
+    private static Version? TryReadVersion(string manifestPath)
+    {
+        try
+        {
+            if (!File.Exists(manifestPath))
+                return null;
+            var manifest = JsonSerializer.Deserialize<PluginManifest>(File.ReadAllText(manifestPath), PluginManifest.JsonOptions);
+            return Version.TryParse(manifest?.Version, out var version) ? version : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Stable SHA-256 over every file under <paramref name="dir"/> — relative path, length
+    /// and content, in ordinal path order — so timestamps and copy order do not matter.
+    /// </summary>
+    public static string ComputeDirectoryHash(string dir)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+        foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories)
+                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        {
+            hash.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(dir, file).Replace('\\', '/')));
+            hash.AppendData(BitConverter.GetBytes(new FileInfo(file).Length));
+
+            using var stream = File.OpenRead(file);
+            var buffer = new byte[81920];
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                hash.AppendData(buffer, 0, read);
+        }
+
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    private Dictionary<string, string> ReadSeedRecords()
+    {
+        try
+        {
+            var path = Path.Combine(_pluginsRootDir, SeedManifestFileName);
+            if (!File.Exists(path))
+                return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            var records = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
+            return records is null
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(records, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not read {SeedManifestFileName}: {ex.Message}");
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private void WriteSeedRecords(IReadOnlyDictionary<string, string> records)
+    {
+        try
+        {
+            var path = Path.Combine(_pluginsRootDir, SeedManifestFileName);
+            var ordered = records.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(ordered), Encoding.UTF8);
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not write {SeedManifestFileName}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Drops the hash record of <paramref name="pluginDir"/>: once the user installs a
+    /// plugin by hand or uninstalls it, the folder is no longer an untouched seed copy.
+    /// </summary>
+    private void ForgetSeedRecord(string pluginDir)
+    {
+        var records = ReadSeedRecords();
+        if (!records.Remove(Path.GetFileName(pluginDir.TrimEnd(Path.DirectorySeparatorChar))))
+            return;
+
+        WriteSeedRecords(records);
     }
 
     /// <summary>
@@ -795,6 +1036,7 @@ public sealed class PluginHost : IDisposable
 
             // Remember a seed plugin the user removed so it is not seeded back next launch.
             RememberRemovedSeed(pluginDir);
+            ForgetSeedRecord(pluginDir);
 
             // ── Drop every strong reference, unload the ALC, and wait for collection ──
             UnloadAllAndClear();
@@ -885,8 +1127,10 @@ public sealed class PluginHost : IDisposable
         try
         {
             CopyDirectory(sourceDir, targetDir);
-            // A seed plugin the user once removed and now reinstalls must stay installed.
+            // A seed plugin the user once removed and now reinstalls must stay installed,
+            // and a folder installed by hand is no longer an untouched seed copy.
             ForgetRemovedSeed(targetDir);
+            ForgetSeedRecord(targetDir);
         }
         catch (Exception ex)
         {

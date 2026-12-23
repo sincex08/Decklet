@@ -21,15 +21,29 @@ $plugins = @(
     @{ Id = 'decklet.runcmd';    Project = 'Decklet.Plugins.RunCmd' }
 )
 
+function Read-PluginManifest([string]$path) {
+    # UTF-8 regardless of BOM: PS 5.1's Get-Content would guess the ANSI code page.
+    [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+}
+
 New-Item -ItemType Directory -Path $seedRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
 
+$built = @()
 foreach ($plugin in $plugins) {
     $id = $plugin.Id
     $projectName = $plugin.Project
     $csproj = Join-Path $pluginsRoot "$projectName\$projectName.csproj"
+    $manifest = Join-Path $pluginsRoot "$projectName\plugin.json"
 
-    Write-Host "=== Building $projectName ==="
+    # The host refreshes an installed plugin by comparing plugin.json versions, so the
+    # manifest must carry a real version and the id the folder is staged under.
+    $manifestJson = Read-PluginManifest $manifest
+    $version = [string]$manifestJson.version
+    if ($manifestJson.id -ne $id) { throw "plugin.json id '$($manifestJson.id)' does not match '$id' ($manifest)" }
+    if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw "plugin.json version '$version' is not Major.Minor.Patch[.Build] ($manifest)" }
+
+    Write-Host "=== Building $projectName ($id v$version) ==="
     dotnet build $csproj -c Release
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $projectName" }
 
@@ -37,7 +51,6 @@ foreach ($plugin in $plugins) {
     $pluginDll = Join-Path $outDir "$projectName.dll"
     $contractsDll = Join-Path $outDir 'Decklet.Contracts.dll'
     $contractsWpfDll = Join-Path $outDir 'Decklet.Contracts.Wpf.dll'
-    $manifest = Join-Path $pluginsRoot "$projectName\plugin.json"
 
     foreach ($file in @($pluginDll, $contractsDll, $contractsWpfDll, $manifest)) {
         if (-not (Test-Path $file)) { throw "Expected output not found: $file" }
@@ -57,12 +70,14 @@ foreach ($plugin in $plugins) {
     if (Test-Path $zip) { Remove-Item $zip -Force }
     Compress-Archive -Path $stageDir -DestinationPath $zip -CompressionLevel Optimal
 
+    $built += [pscustomobject]@{ Id = $id; Version = $version; Zip = $zip }
     Write-Host "  staged: $stageDir"
     Write-Host "  packed: $zip"
 }
 
 Write-Host ""
 Write-Host "=== Plugins built, staged and packed ==="
-Get-ChildItem $distRoot -Filter '*.zip' | ForEach-Object {
-    Write-Host ("  {0}  ({1} KB)" -f $_.Name, [math]::Round($_.Length / 1KB, 1))
+$built | ForEach-Object {
+    $zip = Get-Item $_.Zip
+    Write-Host ("  {0,-18} v{1,-8} {2}  ({3} KB)" -f $_.Id, $_.Version, $zip.Name, [math]::Round($zip.Length / 1KB, 1))
 }

@@ -38,7 +38,7 @@ winget install JRSoftware.InnoSetup          # Inno Setup 6.5+，装到 %LOCALAP
 ### 静默安装 / 卸载
 
 ```powershell
-Decklet-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="autostart,desktopicon" /LOG="$env:TEMP\decklet-setup.log"
+Decklet-Setup-1.0.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="autostart,desktopicon" /LOG="$env:TEMP\decklet-setup.log"
 "%LOCALAPPDATA%\Programs\Decklet\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ```
 
@@ -50,7 +50,7 @@ PowerShell 下带 `/DIR=` 时要把整个参数括起来：`"/DIR=F:\T-Tools\Dec
 不用卸载本机的 .NET，用 ISPP 宏覆盖编译一个测试包即可：
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=1.0.0 /DSourceDir=..\publish-framework-dependent `
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=1.0.1 /DSourceDir=..\publish-framework-dependent `
     /DRuntimeMajor=99 "/DRuntimeUrl=https://invalid.invalid/runtime.exe" /Oout-test /FDecklet-Setup-test Decklet.iss
 ```
 

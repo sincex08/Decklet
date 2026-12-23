@@ -11,7 +11,7 @@
     <RootNamespace>Decklet.App</RootNamespace>
     <AssemblyName>Decklet</AssemblyName>
     <!-- 版本号单一来源：安装器（installer\Decklet.iss）与发布脚本都从这里读取。 -->
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Product>Decklet</Product>
     <Description>Lightweight, offline, plugin-based Windows action panel</Description>
     <UseWPF>true</UseWPF>
