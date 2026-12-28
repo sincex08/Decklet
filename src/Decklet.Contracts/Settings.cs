@@ -11,4 +11,10 @@ public sealed class Settings
 
     /// <summary>Visual settings of the action panel.</summary>
     public PanelSettings Panel { get; set; } = new();
+
+    /// <summary>
+    /// Check for a newer Decklet (and plugin) release once after startup. The settings page
+    /// can always check on demand; this only governs the silent background check.
+    /// </summary>
+    public bool AutoCheckUpdates { get; set; } = true;
 }

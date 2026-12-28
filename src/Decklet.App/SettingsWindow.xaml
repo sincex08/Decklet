@@ -247,6 +247,66 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Software update (host): current version, last check, on-demand
+                                 check and the download → installer hand-off. The card is hidden
+                                 when no coordinator was attached (tests / portable without feed). -->
+                            <Border x:Name="HostUpdateCard" Style="{StaticResource Card}" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <Grid>
+                                        <StackPanel>
+                                            <TextBlock Text="软件更新" Style="{StaticResource FieldLabel}"/>
+                                            <TextBlock Text="{Binding HostUpdateStatusText, Mode=OneWay}"
+                                                       Style="{StaticResource FieldHint}" Margin="0"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                        </StackPanel>
+                                        <Button x:Name="HostCheckButton" Style="{StaticResource GhostButton}"
+                                                Content="检查更新" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                IsEnabled="{Binding CanCheckHostUpdate, Mode=OneWay}"
+                                                AutomationProperties.Name="检查 Decklet 更新"
+                                                Click="OnCheckHostUpdatesClick"/>
+                                    </Grid>
+
+                                    <!-- Release found: version, notes link, size; the button turns into
+                                         the install action and then a progress bar while downloading. -->
+                                    <Grid x:Name="HostReleasePanel" Margin="0,12,0,0"
+                                          Visibility="{Binding HostReleaseVisibility, Converter={StaticResource BoolToVis}, Mode=OneWay}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border Style="{StaticResource Badge}" Background="{DynamicResource SuccessSoftBrush}">
+                                                <TextBlock Text="新版本" FontSize="10" Foreground="{DynamicResource SuccessBrush}"/>
+                                            </Border>
+                                            <TextBlock x:Name="HostReleaseVersionText" Style="{StaticResource BodyText}"
+                                                       FontWeight="SemiBold" Margin="8,0,0,0"/>
+                                            <TextBlock x:Name="HostReleaseMetaText" Style="{StaticResource CaptionText}"
+                                                       Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="HostNotesText" Margin="12,0,0,0" VerticalAlignment="Center">
+                                                        <Hyperlink x:Name="HostNotesLink" TextDecorations="None"
+                                                                   RequestNavigate="OnHostNotesNavigate"
+                                                                   AutomationProperties.Name="打开发行说明">
+                                                            <Run Text="发行说明"/>
+                                                        </Hyperlink>
+                                            </TextBlock>
+                                        </StackPanel>
+                                        <Button x:Name="HostInstallButton" Style="{StaticResource PrimaryButton}"
+                                                Content="{Binding HostUpdateActionText, Mode=OneWay}"
+                                                HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                IsEnabled="{Binding CanDownloadHostUpdate, Mode=OneWay}"
+                                                AutomationProperties.Name="下载并安装更新"
+                                                Click="OnInstallHostUpdateClick"/>
+                                    </Grid>
+                                    <ProgressBar x:Name="HostDownloadProgress" Height="6" Margin="0,12,0,0"
+                                                 Minimum="0" Maximum="100"
+                                                 Value="{Binding HostDownloadPercent, Mode=OneWay}"
+                                                 IsIndeterminate="{Binding HostDownloadIndeterminate, Mode=OneWay}"
+                                                  Visibility="{Binding HostProgressVisibility, Converter={StaticResource BoolToVis}, Mode=OneWay}"
+                                                 AutomationProperties.Name="下载进度"/>
+
+                                    <CheckBox x:Name="AutoCheckUpdatesToggle" Style="{StaticResource Switch}"
+                                              Content="启动时自动检查更新" HorizontalAlignment="Left" Margin="0,14,0,0"
+                                              AutomationProperties.Name="启动时自动检查更新"
+                                              Checked="OnAutoCheckUpdatesToggled" Unchecked="OnAutoCheckUpdatesToggled"/>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Panel appearance -->
                             <Border Style="{StaticResource Card}">
                                 <StackPanel>
@@ -366,23 +426,105 @@
                                 </Grid>
                             </Border>
 
-                            <!-- Marketplace placeholder (not implemented yet) -->
+                            <!-- Online plugins: not-installed releases and updates, from the
+                                 GitHub "plugins" release index (PluginUpdateCoordinator) -->
                             <Border Style="{StaticResource FlatCard}" Margin="0,0,0,18" Padding="16"
-                                    Opacity="0.65" IsEnabled="False">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="🌐" FontSize="20" Margin="0,0,14,0"
-                                               VerticalAlignment="Center"/>
-                                    <StackPanel Grid.Column="0" Grid.ColumnSpan="2" Margin="34,0,0,0">
-                                        <TextBlock Text="插件市场（即将推出）" FontSize="13" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource TextPrimaryBrush}"/>
-                                        <TextBlock Text="搜索并一键安装社区插件 — 短期内尚未实现。"
-                                                   Style="{StaticResource CaptionText}" Margin="0,3,0,0"/>
-                                    </StackPanel>
-                                </Grid>
+                                    Visibility="{Binding HasPluginUpdates, Converter={StaticResource BoolToVis}}">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="🌐" FontSize="20" Margin="0,0,14,0"
+                                                   VerticalAlignment="Center"/>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="在线插件" FontSize="13" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                            <TextBlock Text="{Binding OnlineStatusText}" Style="{StaticResource CaptionText}"
+                                                       Margin="0,3,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <ProgressBar Width="60" Height="3" Margin="0,0,10,0" VerticalAlignment="Center"
+                                                         IsIndeterminate="True"
+                                                         Foreground="{DynamicResource AccentBrush}"
+                                                         Background="{DynamicResource DividerBrush}"
+                                                         Visibility="{Binding IsCheckingUpdates, Converter={StaticResource BoolToVis}}"/>
+                                            <Button Style="{StaticResource GhostButton}" Content="检查更新"
+                                                    IsEnabled="{Binding CanCheckUpdates}"
+                                                    Click="OnCheckPluginUpdatesClick"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- Separator below the header, only once there are rows -->
+                                    <ItemsControl ItemsSource="{Binding OnlineItems}" Margin="0,12,0,0">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border BorderBrush="{DynamicResource DividerBrush}" BorderThickness="0,1,0,0"
+                                                        Padding="0,12,0,12">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <Border Grid.Column="0" Width="36" Height="36" CornerRadius="9"
+                                                                Background="{DynamicResource AccentSoftBrush}"
+                                                                VerticalAlignment="Top" Margin="0,0,12,0">
+                                                            <TextBlock Text="{Binding Initial}" FontSize="15" FontWeight="Bold"
+                                                                       Foreground="{DynamicResource AccentBrush}"
+                                                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+
+                                                        <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold"
+                                                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                                                           VerticalAlignment="Center"/>
+                                                                <Border Style="{StaticResource Badge}" Margin="8,0,0,0"
+                                                                        Background="{DynamicResource TagBackgroundBrush}">
+                                                                    <TextBlock Text="{Binding Version}" FontSize="10"
+                                                                               Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                                </Border>
+                                                                <Border Style="{StaticResource Badge}" Margin="6,0,0,0"
+                                                                        Background="{DynamicResource SuccessSoftBrush}"
+                                                                        Visibility="{Binding InstalledVisibility}"
+                                                                        ToolTip="已安装，可更新">
+                                                                    <TextBlock Text="已安装" FontSize="10"
+                                                                               Foreground="{DynamicResource SuccessBrush}"/>
+                                                                </Border>
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding Description}" Style="{StaticResource CaptionText}"
+                                                                       Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                                            <TextBlock Text="{Binding HintText}" FontSize="10" Margin="0,4,0,0"
+                                                                       Foreground="{DynamicResource TextTertiaryBrush}"/>
+                                                            <TextBlock Text="{Binding Notes}" FontSize="10" Margin="0,4,0,0"
+                                                                       TextWrapping="Wrap"
+                                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                                       Visibility="{Binding NotesVisibility}"/>
+                                                        </StackPanel>
+
+                                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                                                            <TextBlock Text="{Binding BusyText}" FontSize="11" Margin="0,0,8,0"
+                                                                       VerticalAlignment="Center"
+                                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                                       Visibility="{Binding BusyTextVisibility}"/>
+                                                            <Button Style="{StaticResource GhostButton}" Content="{Binding ActionText}"
+                                                                    Tag="{Binding Id}" IsEnabled="{Binding CanAct}"
+                                                                    Click="OnOnlinePluginActionClick"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <TextBlock Text="尚无在线插件信息，点击「检查更新」获取。"
+                                               Style="{StaticResource CaptionText}" Margin="0,12,0,0"
+                                               Visibility="{Binding HasNoOnlineItems, Converter={StaticResource BoolToVis}}"/>
+                                </StackPanel>
                             </Border>
 
                             <!-- Errors -->
@@ -455,10 +597,19 @@
                                                             <TextBlock Text="{Binding Version}" FontSize="10"
                                                                        Foreground="{DynamicResource TextSecondaryBrush}"/>
                                                         </Border>
-                                                        <Border Style="{StaticResource Badge}" Margin="6,0,0,0"
+                                        <Border Style="{StaticResource Badge}" Margin="6,0,0,0"
                                                                 Background="{DynamicResource AccentSoftBrush}">
                                                             <TextBlock Text="{Binding ActionCountText}" FontSize="10"
                                                                        Foreground="{DynamicResource AccentBrush}"/>
+                                                        </Border>
+                                                        <!-- Newer release published (PluginUpdateCoordinator) -->
+                                                        <Border Style="{StaticResource Badge}" Margin="6,0,0,0"
+                                                                Background="{DynamicResource SuccessSoftBrush}"
+                                                                Visibility="{Binding UpdateBadgeVisibility}"
+                                                                ToolTip="{Binding IncompatibleText}">
+                                                            <TextBlock FontSize="10" Foreground="{DynamicResource SuccessBrush}">
+                                                                <Run Text="新版本 "/><Run Text="{Binding LatestVersion, Mode=OneWay}"/>
+                                                            </TextBlock>
                                                         </Border>
                                                         <!-- Disabled chip lives in the badge row, so the card
                                                              height is identical whether enabled or not -->
@@ -480,6 +631,15 @@
 
                                                 <!-- Actions: enable toggle + uninstall + affordance chevron -->
                                                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                                                    <TextBlock Text="{Binding UpdateProgressText}" FontSize="11" Margin="0,0,8,0"
+                                                               VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                                               Visibility="{Binding IsUpdating, Converter={StaticResource BoolToVis}}"/>
+                                                    <Button Style="{StaticResource GhostButton}" Margin="0,0,12,0"
+                                                            Content="{Binding UpdateButtonText}"
+                                                            Tag="{Binding Id}" IsEnabled="{Binding CanUpdate}"
+                                                            Visibility="{Binding UpdateVisibility}"
+                                                            Click="OnUpdatePluginClick"/>
                                                     <CheckBox Style="{StaticResource Switch}" Margin="0,0,16,0"
                                                               IsChecked="{Binding IsEnabled, Mode=OneWay}"
                                                               Checked="OnPluginEnabledToggled"

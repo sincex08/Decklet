@@ -37,11 +37,11 @@ internal sealed class AppShell : IDisposable
     /// can tell the user it is already running, instead of the second instance parking a
     /// modal "already running" message box on screen.
     /// </summary>
-    public const string ActivateSignalName = @"Global\Decklet_ActivateSignal";
+    public static readonly string ActivateSignalName = Program.SignalName(@"Global\Decklet_ActivateSignal");
     /// <summary>Second instance launched with <c>--settings</c> sets this to open the settings window.</summary>
-    public const string SettingsSignalName = @"Global\Decklet_SettingsSignal";
+    public static readonly string SettingsSignalName = Program.SignalName(@"Global\Decklet_SettingsSignal");
     /// <summary>Second instance launched with <c>--exit</c> sets this to shut the app down (used by the uninstaller).</summary>
-    public const string ExitSignalName = @"Global\Decklet_ExitSignal";
+    public static readonly string ExitSignalName = Program.SignalName(@"Global\Decklet_ExitSignal");
 
     private IntPtr _hwnd;
     private IntPtr _hInstance;

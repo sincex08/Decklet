@@ -9,7 +9,23 @@ namespace Decklet.App;
 /// </summary>
 internal static class Program
 {
-    private const string SingleInstanceMutexName = @"Global\Decklet_SingleInstance";
+    /// <summary>
+    /// DECKLET_INSTANCE=&lt;suffix&gt; runs a development build next to an installed Decklet
+    /// under its own single-instance mutex (pair it with DECKLET_DATA so the two do not
+    /// share settings). Unset means the one production mutex.
+    /// </summary>
+    private static readonly string InstanceSuffix = Environment.GetEnvironmentVariable("DECKLET_INSTANCE") ?? "";
+
+    private static readonly string SingleInstanceMutexName =
+        InstanceSuffix.Length > 0 ? $@"Global\Decklet_SingleInstance_{InstanceSuffix}" : @"Global\Decklet_SingleInstance";
+
+    /// <summary>
+    /// The cross-process signals (see <see cref="AppShell"/>) get the same suffix, so a
+    /// development instance's <c>--settings</c>/<c>--exit</c> never reaches the installed
+    /// Decklet running next to it (and the other way round).
+    /// </summary>
+    internal static string SignalName(string name) =>
+        InstanceSuffix.Length > 0 ? $"{name}_{InstanceSuffix}" : name;
 
     [STAThread]
     private static int Main(string[] args)

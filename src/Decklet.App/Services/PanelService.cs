@@ -37,6 +37,20 @@ public sealed class PanelService
     public void AttachClipHopperService(global::Decklet.Services.Cliphopper.ClipHopperService service)
         => ClipHopper = service;
 
+    /// <summary>插件更新协调器（检查 / 安装 / 缓存上次结果）；设置页经此访问。由 App 注入，可空。</summary>
+    public PluginUpdateCoordinator? PluginUpdates { get; private set; }
+
+    /// <summary>由 App 在启动时注入插件更新协调器；为 null 时设置页不显示在线插件区域。</summary>
+    public void AttachPluginUpdates(PluginUpdateCoordinator coordinator)
+        => PluginUpdates = coordinator;
+
+    /// <summary>主程序更新协调器（检查 / 下载 / 启动安装包）；设置页经此访问。由 App 注入，可空。</summary>
+    public HostUpdateCoordinator? HostUpdates { get; private set; }
+
+    /// <summary>由 App 在启动时注入主程序更新协调器；为 null 时设置页隐藏「软件更新」卡片。</summary>
+    public void AttachHostUpdates(HostUpdateCoordinator coordinator)
+        => HostUpdates = coordinator;
+
     /// <summary>
     /// Set by AppShell to route <see cref="IHostServices.ShowNotificationAsync"/> to the
     /// tray balloon instead of a modal dialog. Signature: (title, message). Must be
@@ -72,8 +86,29 @@ public sealed class PanelService
         }
     }
 
-    /// <summary>Enabled plugin action providers, one per panel button.</summary>
-    public IReadOnlyDictionary<string, IActionProvider> ActionProviders => _pluginHost.ActionProviders;
+    /// <summary>
+    /// Every enabled panel button's provider: plugin actions plus App-embedded external
+    /// actions (<see cref="RegisterExternalAction"/>), unordered snapshot. Callers that
+    /// need panel order use <see cref="GetOrderedProviders"/>.
+    /// </summary>
+    public IReadOnlyList<IActionProvider> ActionProviders
+    {
+        get
+        {
+            // A background reload swaps the plugin provider set while the UI stays
+            // responsive; enumeration can throw for an instant. Treat that as "no actions"
+            // — the next read sees the rebuilt set.
+            try
+            {
+                return _pluginHost.ActionProviders.Values.Concat(_externalProviders).ToList();
+            }
+            catch (InvalidOperationException)
+            {
+                Log.Warn("PanelService: provider set changed during read (reload in progress).");
+                return [];
+            }
+        }
+    }
 
     /// <summary>
     /// Registers a panel action contributed by an App-embedded module (not a plugin
@@ -176,22 +211,7 @@ public sealed class PanelService
     {
         var order = CurrentConfig.Panel.SlotOrder;
 
-        // A background reload (after closing a plugin settings window) swaps the provider
-        // set while the UI stays responsive; a hotkey toggle arriving mid-reload would
-        // otherwise throw on enumeration. Treat that instant as "no actions" — the next
-        // toggle sees the rebuilt set.
-        List<IActionProvider> snapshot;
-        try
-        {
-            snapshot = _pluginHost.ActionProviders.Values.Concat(_externalProviders).ToList();
-        }
-        catch (InvalidOperationException)
-        {
-            Log.Warn("PanelService: provider set changed during read (reload in progress).");
-            return [];
-        }
-
-        return snapshot
+        return ActionProviders
             .OrderBy(p =>
             {
                 var index = order.IndexOf(p.Descriptor.TypeId);

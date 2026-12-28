@@ -327,4 +327,53 @@ public sealed class PluginHostSeedTests : IDisposable
 
         Assert.Equal("manual build", InstalledPayload());
     }
+
+    // ── Retired seeds ───────────────────────────────────────────────────────
+
+    [Fact]
+    public void RetiredSeed_UntouchedCopy_IsRemovedAndForgotten()
+    {
+        StageSeed("1.0.0", "shipped");
+        using var host = CreateHost();
+        Seed(host);
+        Assert.Equal("shipped", InstalledPayload());
+
+        // The next build no longer ships this plugin: its seed folder is gone.
+        Directory.Delete(Path.GetDirectoryName(_seedDir)!, recursive: true);
+        Seed(host);
+
+        Assert.False(Directory.Exists(InstalledDir));
+        Assert.Null(RecordedHash());
+    }
+
+    [Fact]
+    public void RetiredSeed_UserModifiedCopy_IsKept()
+    {
+        StageSeed("1.0.0", "shipped");
+        using var host = CreateHost();
+        Seed(host);
+
+        File.WriteAllText(Path.Combine(InstalledDir, "payload.txt"), "edited by user", Encoding.UTF8);
+        Directory.Delete(Path.GetDirectoryName(_seedDir)!, recursive: true);
+        Seed(host);
+
+        Assert.True(Directory.Exists(InstalledDir));
+        Assert.Equal("edited by user", InstalledPayload());
+    }
+
+    [Fact]
+    public void RetiredSeed_RecordWithoutInstalledFolder_IsForgotten()
+    {
+        StageSeed("1.0.0", "shipped");
+        using var host = CreateHost();
+        Seed(host);
+        Assert.NotNull(RecordedHash());
+
+        // The user deleted the folder by hand and the build dropped the plugin.
+        Directory.Delete(InstalledDir, recursive: true);
+        Directory.Delete(Path.GetDirectoryName(_seedDir)!, recursive: true);
+        Seed(host);
+
+        Assert.Null(RecordedHash());
+    }
 }

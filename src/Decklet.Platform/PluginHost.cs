@@ -18,6 +18,7 @@ namespace Decklet.Platform;
 /// <param name="Author">Optional author.</param>
 /// <param name="Description">Optional description.</param>
 /// <param name="Permissions">Requested permissions.</param>
+/// <param name="PluginDirectory">The installed plugin folder on disk (never locked by this process).</param>
 /// <param name="AssemblyPath">Full path to the entry assembly on disk.</param>
 /// <param name="IsEnabled">Whether the plugin's actions are currently exposed to the host.</param>
 public sealed record PluginInfo(
@@ -27,6 +28,7 @@ public sealed record PluginInfo(
     string? Author,
     string? Description,
     string[] Permissions,
+    string PluginDirectory,
     string AssemblyPath,
     bool IsEnabled = true);
 
@@ -66,6 +68,22 @@ public sealed class PluginHost : IDisposable
     /// or installed by hand (keep).
     /// </summary>
     private const string SeedManifestFileName = "seed-manifest.json";
+    /// <summary>Name prefix of the in-root folder an update stages the new version in.</summary>
+    private const string StagingDirPrefix = ".update-";
+    /// <summary>
+    /// In-root folder holding the copies plugins are actually loaded from. The runtime keys its
+    /// IL image cache by file path, so loading the installed folder directly would hand back the
+    /// OLD assembly after an in-place update and keep the old file locked; a copy whose path embeds
+    /// the folder's content hash gives every version its own path and leaves the installed files
+    /// free to overwrite or delete.
+    /// </summary>
+    private const string ShadowDirName = ".shadow";
+    /// <summary>Prefix of the in-<see cref="ShadowDirName"/> folder a shadow copy is staged in.</summary>
+    private const string ShadowStagingPrefix = ".copy-";
+    /// <summary>File written last into a shadow copy; a copy without it was interrupted and is not reused.</summary>
+    private const string ShadowCompleteMarker = ".complete";
+    /// <summary>Hex digits of the folder content hash used in a shadow copy's path.</summary>
+    private const int ShadowHashLength = 16;
 
     private readonly string _pluginsRootDir;
     private readonly object _gate = new();
@@ -91,7 +109,11 @@ public sealed class PluginHost : IDisposable
     private CancellationTokenSource? _hostStopping = new();
 
     // Host version = Contracts assembly version
-    private static readonly Version HostVersion =
+    /// <summary>
+    /// The running host's version (the Contracts assembly version, 1.0.0.0 for 1.0.0).
+    /// Compared against a plugin's <c>minHostVersion</c> and the update index.
+    /// </summary>
+    public static readonly Version HostVersion =
         typeof(IDeckletPlugin).Assembly.GetName().Version ?? new Version(0, 0, 0);
 
     public PluginHost(string pluginsRootDir)
@@ -330,6 +352,7 @@ public sealed class PluginHost : IDisposable
 
         SeedPreinstalledPlugins();
         RetryPendingDeletes();
+        RemoveAbandonedStagingDirs();
 
         _enabledIds = ReadEnabledIds();
         // Each DiscoverAndLoad rebuilds the error list from scratch; otherwise every hot
@@ -338,6 +361,9 @@ public sealed class PluginHost : IDisposable
 
         foreach (var dir in Directory.GetDirectories(_pluginsRootDir))
         {
+            if (IsReservedFolderName(Path.GetFileName(dir)))
+                continue;
+
             var manifestPath = Path.Combine(dir, "plugin.json");
             if (!File.Exists(manifestPath))
             {
@@ -357,6 +383,7 @@ public sealed class PluginHost : IDisposable
             }
         }
 
+        CleanStaleShadowDirectories();
         RebuildActionProviders();
         Log.Info($"Plugin load complete: {_plugins.Count} loaded, {_errors.Count} failed, " +
                  $"{_actionProviders.Count} actions exposed.");
@@ -372,7 +399,9 @@ public sealed class PluginHost : IDisposable
     /// higher version, or the same version with different content while the installed
     /// folder is still the untouched copy a previous seed wrote (see
     /// <see cref="DecideSeedUpdate"/>); a folder the user modified or installed by hand is
-    /// kept, as is one the user uninstalled (recorded in <c>seed-removed.json</c>). The
+    /// kept, as is one the user uninstalled (recorded in <c>seed-removed.json</c>). A plugin
+    /// an earlier build shipped but this one no longer does is removed while the installed
+    /// folder is still that untouched copy; a copy the user edited is kept. The
     /// <c>.seeded</c> marker is kept for diagnostics only.
     /// </summary>
     public void SeedPreinstalledPlugins()
@@ -454,6 +483,57 @@ public sealed class PluginHost : IDisposable
                             TryDeleteDirectoryRecursive(target, out _);
                     }
                 }
+            }
+
+            // ── Retired seeds ───────────────────────────────────────────────────
+            // A plugin an earlier build shipped but this one no longer does. Remove it only
+            // while the installed folder is still the untouched copy that build wrote (hash
+            // on record); a folder the user edited is theirs to keep.
+            foreach (var name in records.Keys.ToList())
+            {
+                if (GetSeedDirectories().Any(seedDir => Directory.Exists(Path.Combine(seedDir, name))))
+                    continue;
+
+                var target = Path.Combine(_pluginsRootDir, name);
+                if (!Directory.Exists(target))
+                {
+                    records.Remove(name);
+                    recordsChanged = true;
+                    continue;
+                }
+
+                if (_plugins.ContainsKey(InstalledPluginId(target, name)))
+                {
+                    Log.Info($"Retired seed plugin '{name}' is loaded; its untouched copy is removed on next launch.");
+                    continue;
+                }
+
+                string installedHash;
+                try
+                {
+                    installedHash = ComputeDirectoryHash(target);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn($"Could not hash retired seed plugin '{name}': {ex.Message}");
+                    continue;
+                }
+
+                if (!string.Equals(installedHash, records[name], StringComparison.OrdinalIgnoreCase))
+                {
+                    Log.Info($"Retired seed plugin '{name}' kept: the installed copy was modified by the user.");
+                    continue;
+                }
+
+                if (!TryDeleteDirectoryRecursive(target, out var deleteError))
+                {
+                    Log.Warn($"Retired seed plugin '{name}' could not be removed: {deleteError}");
+                    continue;
+                }
+
+                records.Remove(name);
+                recordsChanged = true;
+                Log.Info($"Retired seed plugin '{name}' removed (no longer shipped, untouched copy).");
             }
 
             if (recordsChanged)
@@ -816,17 +896,22 @@ public sealed class PluginHost : IDisposable
         // ── Find entry assembly ─────────────────────────────────────────────
         var assemblyPath = ResolveEntryAssembly(pluginDir, manifest);
 
+        // ── Load from a shadow copy (see ShadowDirName) ─────────────────────
+        var loadDir = EnsureShadowCopy(pluginDir) ?? pluginDir;
+        var loadPath = Path.Combine(loadDir, Path.GetRelativePath(pluginDir, assemblyPath));
+
         // ── Create isolated load context ────────────────────────────────────
-        var context = new PluginLoadContext(assemblyPath, $"plugin:{meta.Id}");
+        var context = new PluginLoadContext(loadPath, $"plugin:{meta.Id}");
 
         Assembly assembly;
         try
         {
-            assembly = context.LoadFromAssemblyPath(assemblyPath);
+            assembly = context.LoadFromAssemblyPath(loadPath);
         }
         catch (Exception ex)
         {
             AbortContext(context);
+            if (loadDir != pluginDir) TryDeleteDirectoryRecursive(loadDir, out _);
             throw new InvalidOperationException($"Assembly load failed: {ex.Message}", ex);
         }
 
@@ -843,6 +928,7 @@ public sealed class PluginHost : IDisposable
         catch (ReflectionTypeLoadException ex)
         {
             AbortContext(context);
+            if (loadDir != pluginDir) TryDeleteDirectoryRecursive(loadDir, out _);
             var loaderErrors = string.Join("; ",
                 ex.LoaderExceptions?.Where(e => e != null).Select(e => e!.Message) ?? Enumerable.Empty<string>());
             throw new InvalidOperationException(
@@ -852,6 +938,7 @@ public sealed class PluginHost : IDisposable
         if (pluginType is null)
         {
             AbortContext(context);
+            if (loadDir != pluginDir) TryDeleteDirectoryRecursive(loadDir, out _);
             throw new InvalidOperationException(
                 $"No IDeckletPlugin implementation found in {Path.GetFileName(assemblyPath)}.");
         }
@@ -865,6 +952,7 @@ public sealed class PluginHost : IDisposable
         catch (Exception ex)
         {
             AbortContext(context);
+            if (loadDir != pluginDir) TryDeleteDirectoryRecursive(loadDir, out _);
             throw new InvalidOperationException(
                 $"Could not instantiate {pluginType.FullName}: {ex.Message}", ex);
         }
@@ -880,6 +968,7 @@ public sealed class PluginHost : IDisposable
         catch (Exception ex)
         {
             AbortContext(context);
+            if (loadDir != pluginDir) TryDeleteDirectoryRecursive(loadDir, out _);
             plugin = null!;
             providers.Clear();
             throw new InvalidOperationException($"Plugin.Initialize threw: {ex.Message}", ex);
@@ -893,12 +982,13 @@ public sealed class PluginHost : IDisposable
             meta.Author,
             meta.Description,
             meta.Permissions ?? Array.Empty<string>(),
-            assemblyPath,
+            pluginDir,
+            loadPath,
             _enabledIds.Contains(meta.Id));
 
         _plugins[meta.Id] = new LoadedPlugin(info, plugin, providers, context);
 
-        Log.Info($"Plugin loaded: {meta.Id} v{meta.Version} ({Path.GetFileName(assemblyPath)})" +
+        Log.Info($"Plugin loaded: {meta.Id} v{meta.Version} ({Path.GetFileName(loadPath)})" +
                  (info.IsEnabled ? "" : " (disabled)"));
     }
 
@@ -956,9 +1046,22 @@ public sealed class PluginHost : IDisposable
     /// <summary>
     /// Installs a plugin from a <c>.zip</c> archive. The manifest may sit either in the
     /// archive root or inside a single top-level wrapper folder; both layouts are accepted.
-    /// Never throws — failures are reported through <see cref="PluginOperationResult"/>.
+    /// Refuses to overwrite an installed plugin — use <see cref="InstallOrUpdateFromArchive"/>
+    /// for that. Never throws — failures are reported through <see cref="PluginOperationResult"/>.
     /// </summary>
     public PluginOperationResult InstallFromArchive(string archivePath)
+        => InstallFromArchiveCore(archivePath, replaceExisting: false);
+
+    /// <summary>
+    /// Installs a plugin from a <c>.zip</c> archive and, when a plugin with the same id is
+    /// already installed, replaces it in place (the updater's entry point). A plugin that is
+    /// not installed yet goes through the normal install path. The enabled state is keyed by
+    /// id and therefore survives the replacement. Never throws.
+    /// </summary>
+    public PluginOperationResult InstallOrUpdateFromArchive(string archivePath)
+        => InstallFromArchiveCore(archivePath, replaceExisting: true);
+
+    private PluginOperationResult InstallFromArchiveCore(string archivePath, bool replaceExisting)
     {
         string? tempDir = null;
         try
@@ -1001,6 +1104,24 @@ public sealed class PluginHost : IDisposable
                 return Fail("", "压缩包里没有 plugin.json（应位于压缩包根目录，或唯一的一级子文件夹里）。");
             }
 
+            if (replaceExisting)
+            {
+                PluginManifest manifest;
+                try
+                {
+                    manifest = ReadManifest(Path.Combine(pluginRoot, "plugin.json"));
+                }
+                catch
+                {
+                    // Let the normal install path report the parse error.
+                    return InstallPreparedDirectory(pluginRoot, archivePath);
+                }
+
+                var installedDir = FindPluginDirectory(manifest.Id.Trim());
+                if (installedDir is not null)
+                    return ReplaceInstalledDirectory(pluginRoot, installedDir, manifest, archivePath);
+            }
+
             return InstallPreparedDirectory(pluginRoot, archivePath);
         }
         catch (Exception ex)
@@ -1016,10 +1137,229 @@ public sealed class PluginHost : IDisposable
     }
 
     /// <summary>
+    /// Swaps the installed folder <paramref name="installedDir"/> for the prepared copy in
+    /// <paramref name="sourceDir"/>. The new files are staged inside the plugins root first
+    /// (so the final step is a same-volume rename and nothing is lost if the copy fails), every
+    /// plugin is unloaded, the old folder is deleted — it is loaded from a shadow copy, so
+    /// nothing in this process maps it; the %TEMP% move stays as a fallback for a stray external
+    /// lock — and the staged folder is renamed into place. Never throws.
+    /// </summary>
+    private PluginOperationResult ReplaceInstalledDirectory(
+        string sourceDir,
+        string installedDir,
+        PluginManifest manifest,
+        string userVisibleSource)
+    {
+        var id = manifest.Id.Trim();
+        try
+        {
+            Directory.CreateDirectory(_pluginsRootDir);
+        }
+        catch (Exception ex)
+        {
+            return Fail(id, $"无法创建插件目录 {_pluginsRootDir}：{ex.Message}");
+        }
+
+        var stagingDir = Path.Combine(_pluginsRootDir, $"{StagingDirPrefix}{Guid.NewGuid():N}");
+        string? pendingPath = null;
+        try
+        {
+            try
+            {
+                CopyDirectory(sourceDir, stagingDir);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"Failed to stage plugin update '{id}' from '{sourceDir}' to '{stagingDir}'", ex);
+                return Fail(id, $"复制插件文件失败：{ex.Message}");
+            }
+
+            UnloadAllAndClear();
+
+            if (!TryDeleteDirectoryRecursive(installedDir, out var deleteError))
+            {
+                // rename works even while a dll is still mapped on Windows
+                if (!TryMoveToPendingDelete(installedDir, out pendingPath))
+                {
+                    Log.Warn($"Plugin update: could not remove '{installedDir}' ({deleteError}); keeping the old version.");
+                    Reload();
+                    return Fail(id, $"无法替换旧版本插件：{deleteError}");
+                }
+
+                AddPendingDelete(pendingPath);
+            }
+
+            Directory.Move(stagingDir, installedDir);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Failed to swap plugin '{id}' into '{installedDir}'", ex);
+
+            // The old folder was already moved away: put it back so the plugin is not lost.
+            if (pendingPath is not null && !Directory.Exists(installedDir))
+            {
+                try
+                {
+                    Directory.Move(pendingPath, installedDir);
+                }
+                catch (Exception restoreEx)
+                {
+                    Log.Error($"Plugin update: could not restore '{pendingPath}' to '{installedDir}'", restoreEx);
+                }
+            }
+
+            Reload();
+            return Fail(id, $"替换插件失败：{ex.Message}");
+        }
+        finally
+        {
+            TryDeleteDirectoryRecursive(stagingDir, out _);
+        }
+
+        // The folder is no longer an untouched seed copy, so the seed refresh must not
+        // "restore" it on the next launch.
+        ForgetSeedRecord(installedDir);
+        ForgetRemovedSeed(installedDir);
+
+        Reload();
+
+        var displayName = string.IsNullOrWhiteSpace(manifest.Name) ? id : manifest.Name;
+        Log.Info($"Plugin updated: {id} v{manifest.Version} from {userVisibleSource} → {installedDir}");
+
+        var suffix = pendingPath is not null && Directory.Exists(pendingPath) ? "（旧版本文件将在重启后清理）" : "";
+        return new PluginOperationResult(true, id, $"插件 {displayName} 已更新到 v{manifest.Version}。{suffix}");
+    }
+
+    /// <summary>
+    /// Deletes staging folders left behind by an update that was interrupted (crash, power
+    /// loss). They sit inside the plugins root so the swap is a rename, which means a stale one
+    /// would otherwise be picked up as a duplicate plugin at the next launch.
+    /// </summary>
+    private void RemoveAbandonedStagingDirs()
+    {
+        if (!Directory.Exists(_pluginsRootDir))
+            return;
+
+        foreach (var dir in Directory.GetDirectories(_pluginsRootDir, StagingDirPrefix + "*"))
+        {
+            if (TryDeleteDirectoryRecursive(dir, out _))
+                Log.Info($"Removed abandoned plugin staging folder: {dir}");
+        }
+    }
+
+    // ── Shadow copies ───────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Returns the folder to load <paramref name="pluginDir"/> from: a copy under
+    /// <c>.shadow/&lt;folder&gt;/&lt;content hash&gt;</c>, created on demand (staged under a
+    /// random name and renamed into place, so an existing target is always complete). An
+    /// existing copy of identical content is reused as is. Null when the folder cannot be
+    /// hashed or copied — the caller then loads the installed folder in place.
+    /// </summary>
+    private string? EnsureShadowCopy(string pluginDir)
+    {
+        var staging = Path.Combine(_pluginsRootDir, ShadowDirName, ShadowStagingPrefix + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var hash = ComputeDirectoryHash(pluginDir)[..ShadowHashLength];
+            var target = Path.Combine(_pluginsRootDir, ShadowDirName, Path.GetFileName(pluginDir), hash);
+            if (File.Exists(Path.Combine(target, ShadowCompleteMarker)))
+                return target;
+
+            CopyDirectory(pluginDir, staging);
+            File.WriteAllText(Path.Combine(staging, ShadowCompleteMarker), hash, Encoding.ASCII);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            TryDeleteDirectoryRecursive(target, out _); // incomplete leftover with the same hash
+            Directory.Move(staging, target);
+            return target;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not shadow-copy plugin folder '{pluginDir}': {ex.Message}");
+            TryDeleteDirectoryRecursive(staging, out _);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Removes shadow copies no loaded plugin uses any more (old versions after an update,
+    /// uninstalled plugins, interrupted staging copies) plus the folders left empty by that.
+    /// Safe at any time: a copy still mapped by a live context is in use and is skipped.
+    /// The runtime releases a dead context's image only on the GC pass after the context is
+    /// collected, so one is forced before deleting — otherwise every copy of a replaced
+    /// version would survive until the next reload.
+    /// </summary>
+    private void CleanStaleShadowDirectories()
+    {
+        var shadowRoot = Path.Combine(_pluginsRootDir, ShadowDirName);
+        if (!Directory.Exists(shadowRoot))
+            return;
+
+        var inUse = new HashSet<string>(
+            _plugins.Values.Select(p => Path.GetDirectoryName(p.Info.AssemblyPath) ?? ""),
+            StringComparer.OrdinalIgnoreCase);
+
+        var entries = Directory.GetDirectories(shadowRoot);
+        var stale = entries
+            .Where(e => !Path.GetFileName(e).StartsWith(ShadowStagingPrefix, StringComparison.Ordinal))
+            .SelectMany(e => Directory.GetDirectories(e))
+            .Where(c => !inUse.Contains(c))
+            .ToList();
+        if (stale.Count > 0)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+
+        foreach (var copy in stale)
+        {
+            if (TryDeleteDirectoryRecursive(copy, out _))
+                Log.Info($"Removed stale shadow copy: {copy}");
+        }
+
+        foreach (var entry in entries)
+        {
+            if (Path.GetFileName(entry).StartsWith(ShadowStagingPrefix, StringComparison.Ordinal))
+            {
+                if (TryDeleteDirectoryRecursive(entry, out _))
+                    Log.Info($"Removed interrupted shadow copy: {entry}");
+                continue;
+            }
+
+            TryDeleteDirectoryIfEmpty(entry);
+        }
+
+        TryDeleteDirectoryIfEmpty(shadowRoot);
+    }
+
+    private static void TryDeleteDirectoryIfEmpty(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any())
+                Directory.Delete(dir);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not remove empty folder '{dir}': {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="name"/> is a host-managed folder in the plugins root (shadow
+    /// copies, staging) rather than a plugin.
+    /// </summary>
+    private static bool IsReservedFolderName(string name)
+        => name.StartsWith('.');
+
+    /// <summary>
     /// Unloads a plugin (enabled or disabled), waits for its collectible context to die so
-    /// Windows releases the mapped dll, then removes its folder. If deletion still fails the
-    /// folder is moved to <c>%TEMP%/decklet-pending-delete-&lt;guid&gt;</c> and recorded for a
-    /// retry on the next <see cref="DiscoverAndLoad"/>.
+    /// Windows releases the mapped shadow copy, then removes the installed folder (nothing in
+    /// this process maps it). If deletion still fails the folder is moved to
+    /// <c>%TEMP%/decklet-pending-delete-&lt;guid&gt;</c> and recorded for a retry on the next
+    /// <see cref="DiscoverAndLoad"/>.
     /// Never throws.
     /// </summary>
     public PluginOperationResult Uninstall(string pluginId)
@@ -1139,6 +1479,12 @@ public sealed class PluginHost : IDisposable
             return Fail(id, $"复制插件文件失败：{ex.Message}");
         }
 
+        // A fresh install starts enabled: installing is the user saying "I want this". The
+        // whitelist in enabled.json is rewritten before the reload below reads it. If the
+        // state cannot be persisted the plugin still loads, just switched off — not a
+        // reason to fail the install.
+        EnableOnInstall(id);
+
         Reload();
 
         var displayName = string.IsNullOrWhiteSpace(manifest.Name) ? id : manifest.Name;
@@ -1192,6 +1538,9 @@ public sealed class PluginHost : IDisposable
         {
             foreach (var dir in Directory.GetDirectories(_pluginsRootDir))
             {
+                if (IsReservedFolderName(Path.GetFileName(dir)))
+                    continue;
+
                 var manifestPath = Path.Combine(dir, "plugin.json");
                 if (!File.Exists(manifestPath))
                     continue;
@@ -1212,7 +1561,7 @@ public sealed class PluginHost : IDisposable
         // Fallback: a plugin that was loaded but whose manifest is unreadable right now.
         if (_plugins.TryGetValue(pluginId, out var loaded))
         {
-            var dir = Path.GetDirectoryName(loaded.Info.AssemblyPath);
+            var dir = loaded.Info.PluginDirectory;
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
                 return dir;
         }
@@ -1262,6 +1611,27 @@ public sealed class PluginHost : IDisposable
         var json = JsonSerializer.Serialize(new { enabled = ids.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray() });
         File.WriteAllText(temp, json, Encoding.UTF8);
         File.Move(temp, path, overwrite: true);
+    }
+
+    /// <summary>
+    /// Adds a newly installed plugin to the enable whitelist so it comes up switched on.
+    /// Reads the file first so an edit made outside the app is not lost; never throws.
+    /// </summary>
+    private void EnableOnInstall(string id)
+    {
+        try
+        {
+            var ids = ReadEnabledIds();
+            if (!ids.Add(id))
+                return; // already listed: nothing to persist
+
+            WriteEnabledIdsAtomic(ids);
+            Log.Info($"Plugin '{id}' enabled on install.");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn($"Could not enable newly installed plugin '{id}': {ex.Message}");
+        }
     }
 
     /// <summary>Recomputes the public provider dictionary from enabled plugins only.</summary>
@@ -1458,8 +1828,11 @@ public sealed class PluginHost : IDisposable
 
     /// <summary>
     /// Drops every strong reference to plugin instances/providers and unloads every
-    /// collectible context, then polls GC (~40 × 25ms) until the contexts are collected.
+    /// collectible context, then polls GC (up to ~10 × 25ms — a context with no live
+    /// reference dies in the first round or two) until the contexts are collected.
     /// Called before deleting a plugin folder so Windows releases the mapped dll handles.
+    /// The wait is deliberately short: it runs on the caller's (UI) thread, and when
+    /// something still references a plugin the delete path falls back to a pending move.
     /// </summary>
     private void UnloadAllAndClear()
     {
@@ -1468,30 +1841,9 @@ public sealed class PluginHost : IDisposable
         StopAllServices();
         InvokeShutdownHooks(_plugins.Values.ToList());
 
-        // Unload contexts from failed loads first (never stored in _plugins).
-        foreach (var ctx in _contexts.Select(c => c.Context))
-        {
-            try { ctx.Unload(); } catch (Exception ex) { Log.Warn($"Context unload failed: {ex.Message}"); }
-        }
-        _contexts.Clear();
+        var weaks = UnloadAllContextsAndClear();
 
-        // Call Unload() while strong references still exist, recording only a WeakReference
-        // for each. Then drop EVERY host-owned strong reference (instances, providers,
-        // contexts) before polling GC so the collectible ALCs can actually die.
-        var weaks = new List<WeakReference>(_plugins.Count);
-        foreach (var loaded in _plugins.Values)
-        {
-            var ctx = loaded.Context;
-            weaks.Add(new WeakReference(ctx));
-            try { ctx.Unload(); } catch (Exception ex) { Log.Warn($"Context unload failed: {ex.Message}"); }
-        }
-
-        _plugins.Clear();
-        _actionProviders.Clear();
-        _errors.Clear();
-        _enabledIds = ReadEnabledIds();
-
-        for (var i = 0; i < 40 && weaks.Any(w => w.IsAlive); i++)
+        for (var i = 0; i < 10 && weaks.Any(w => w.IsAlive); i++)
         {
             GC.Collect();
             GC.WaitForPendingFinalizers();
@@ -1505,12 +1857,73 @@ public sealed class PluginHost : IDisposable
     }
 
     /// <summary>
+    /// Unloads every context (failed loads included) and drops every host-owned
+    /// strong reference, returning only weak handles. Deliberately kept in its own
+    /// frame: the GC poll in the caller must not see a LoadedPlugin, a context or
+    /// a provider snapshot sitting in a local of the polling method, or a Debug
+    /// build (which reports every local as live until the method returns) could
+    /// never collect the contexts.
+    /// </summary>
+    private List<WeakReference> UnloadAllContextsAndClear()
+    {
+        var weaks = new List<WeakReference>(_plugins.Count + _contexts.Count);
+
+        // Unload contexts from failed loads first (never stored in _plugins).
+        foreach (var ctx in _contexts.Select(c => c.Context))
+        {
+            weaks.Add(new WeakReference(ctx));
+            try { ctx.Unload(); } catch (Exception ex) { Log.Warn($"Context unload failed: {ex.Message}"); }
+        }
+        _contexts.Clear();
+
+        // Call Unload() while strong references still exist, recording only a WeakReference
+        // for each. Then drop EVERY host-owned strong reference (instances, providers,
+        // contexts) before polling GC so the collectible ALCs can actually die.
+        foreach (var loaded in _plugins.Values)
+        {
+            var ctx = loaded.Context;
+            weaks.Add(new WeakReference(ctx));
+            try { ctx.Unload(); } catch (Exception ex) { Log.Warn($"Context unload failed: {ex.Message}"); }
+        }
+
+        ClearLoadedState();
+        return weaks;
+    }
+
+    /// <summary>
     /// Partial unload used by <see cref="Reload"/>: unloads only plugins that do NOT run
     /// a background service, then rebuilds the provider registry. Service plugins stay
     /// loaded and keep running; <see cref="DiscoverAndLoad"/> skips their ids on re-scan.
     /// </summary>
     private void UnloadActionOnlyPlugins()
     {
+        var weaks = UnloadActionOnlyContexts();
+        RebuildActionProviders();
+
+        // A plain reload changes no files, so a lingering context costs nothing here;
+        // give it a couple of rounds (the warning below still flags a real leak) and move on.
+        for (var i = 0; i < 5 && weaks.Any(w => w.IsAlive); i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            if (weaks.Any(w => w.IsAlive))
+                Thread.Sleep(25);
+        }
+
+        if (weaks.Any(w => w.IsAlive))
+            Log.Warn("Some plugin load contexts are still alive after GC attempts.");
+    }
+
+    /// <summary>
+    /// Unloads the contexts of failed loads and of every non-service plugin, removing
+    /// those from <see cref="_plugins"/>; returns only weak handles (see
+    /// <see cref="UnloadAllContextsAndClear"/> for why this lives in its own frame).
+    /// </summary>
+    private List<WeakReference> UnloadActionOnlyContexts()
+    {
+        var weaks = new List<WeakReference>();
+
         // Unload contexts from failed loads first (never stored in _plugins).
         foreach (var ctx in _contexts.Select(c => c.Context))
         {
@@ -1518,7 +1931,6 @@ public sealed class PluginHost : IDisposable
         }
         _contexts.Clear();
 
-        var weaks = new List<WeakReference>();
         foreach (var loaded in _plugins.Values.ToList())
         {
             if (loaded.Instance is IDeckletBackgroundService)
@@ -1530,19 +1942,7 @@ public sealed class PluginHost : IDisposable
             _plugins.Remove(loaded.Info.Id);
         }
 
-        RebuildActionProviders();
-
-        for (var i = 0; i < 40 && weaks.Any(w => w.IsAlive); i++)
-        {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-            if (weaks.Any(w => w.IsAlive))
-                Thread.Sleep(25);
-        }
-
-        if (weaks.Any(w => w.IsAlive))
-            Log.Warn("Some plugin load contexts are still alive after GC attempts.");
+        return weaks;
     }
 
     /// <summary>Drops all strong references to loaded plugin instances and providers.</summary>

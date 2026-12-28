@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Navigation;
 using Decklet.App.Services;
 using Decklet.App.Theming;
 using Decklet.App.ViewModels;
@@ -75,6 +76,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
                 FollowMouse = src.Panel.FollowMouse,
                 SlotOrder = new List<string>(src.Panel.SlotOrder ?? new List<string>()),
             },
+            AutoCheckUpdates = src.AutoCheckUpdates,
         };
 
         DataContext = this;
@@ -227,6 +229,41 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     public bool HasPluginErrors => PluginErrors.Count > 0;
     public bool HasNoPlugins => PluginItems.Count == 0;
 
+    // ── Online plugins / plugin updates (PluginUpdateCoordinator) ────────────
+    //
+    // The coordinator is owned by App.xaml.cs and shared with PanelService; it is
+    // null in design-time / unit-test contexts, so every binding here degrades to
+    // a collapsed card rather than a crash.
+
+    private Services.PluginUpdateCoordinator? PluginUpdates => _panelService?.PluginUpdates;
+
+    /// <summary>Rows for the "在线插件" card: not-installed releases and updates.</summary>
+    public ObservableCollection<OnlinePluginItemVm> OnlineItems { get; } = new();
+
+    public bool HasPluginUpdates => PluginUpdates is not null;
+
+    public bool IsCheckingUpdates => PluginUpdates?.IsChecking == true;
+
+    public bool CanCheckUpdates => PluginUpdates is not null && !IsCheckingUpdates;
+
+    public bool HasNoOnlineItems => OnlineItems.Count == 0;
+
+    private string _onlineStatusText = "尚未检查";
+
+    /// <summary>Title of the last silent check failure, shown in front of the last-check time.</summary>
+    private string? _onlineErrorText;
+
+    /// <summary>Secondary line under the card title: last check time or error.</summary>
+    public string OnlineStatusText
+    {
+        get => _onlineStatusText;
+        private set
+        {
+            _onlineStatusText = value;
+            OnPropertyChanged();
+        }
+    }
+
     private string _statusText = string.Empty;
     private System.Windows.Threading.DispatcherTimer? _statusResetTimer;
 
@@ -362,6 +399,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         };
         _pendingAutostart = IsAutostartRegistered();
         AutostartToggle.IsChecked = _pendingAutostart;
+        AutoCheckUpdatesToggle.IsChecked = _settings.AutoCheckUpdates;
 
         ColumnsSlider.ValueChanged += OnSliderValueChanged;
         ButtonSizeSlider.ValueChanged += OnSliderValueChanged;
@@ -395,6 +433,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
 
         RefreshPlugins();
         InitializeClipHopperUi();
+        RefreshHostUpdateUi();
 
         _suppressEvents = false;
         ShowPanel("General");
@@ -420,7 +459,10 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         CliphopperPanel.Visibility = tag == "Cliphopper" ? Visibility.Visible : Visibility.Collapsed;
 
         if (tag == "Plugins")
+        {
             RefreshPlugins();
+            _ = CheckPluginsSilentlyIfStaleAsync();
+        }
 
         // 蓝牙剪贴板页打开时才轮询状态，关闭页面即停。
         if (tag == "Cliphopper")
@@ -431,6 +473,29 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         else
         {
             _clipHopperTimer?.Stop();
+        }
+    }
+
+    /// <summary>
+    /// Keeps the page current without the user asking: when this process has no report yet
+    /// (startup check skipped or failed) and the persisted result is over an hour old, check
+    /// once. Failures only annotate the status line — the explicit button owns dialogs.
+    /// </summary>
+    private async Task CheckPluginsSilentlyIfStaleAsync()
+    {
+        if (PluginUpdates is not { } coordinator || coordinator.IsChecking) return;
+        try
+        {
+            await coordinator.CheckIfStaleAsync(TimeSpan.FromHours(1));
+            _onlineErrorText = null;
+        }
+        catch (PluginUpdateException ex)
+        {
+            _onlineErrorText = $"{ex.Title}，以下是上次结果";
+        }
+        finally
+        {
+            OnPluginUpdatesChanged();
         }
     }
 
@@ -647,10 +712,14 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         // be localized-agnostic while the name is what the user recognises.
         foreach (var info in _panelService.LoadedPlugins.OrderBy(p => p.Name, StringComparer.CurrentCulture))
         {
-            PluginItems.Add(new PluginItemVm(
+            var vm = new PluginItemVm(
                 info,
                 _panelService.IsPluginEnabled(info.Id),
-                _panelService.GetPluginActionCount(info.Id)));
+                _panelService.GetPluginActionCount(info.Id));
+            // Carry the last known release state over so the "新版本" badge survives
+            // a rebuild (toggling a plugin, uninstalling another one, …).
+            vm.SetUpdateState(PluginUpdates?.LatestVersionFor(info.Id), PluginUpdates?.IsIncompatibleFor(info.Id) == true);
+            PluginItems.Add(vm);
         }
 
         PluginErrors.Clear();
@@ -663,9 +732,51 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         if (PluginsPathText is not null)
             PluginsPathText.Text = _panelService.PluginsRootDir;
 
+        RefreshOnlinePlugins();
+
         // The preview snapshot follows the enabled-plugin set (toggling a plugin changes
         // which buttons the panel will show).
         _previewCard?.Refresh();
+    }
+
+    /// <summary>
+    /// Rebuilds the "在线插件" rows from the coordinator's in-memory report. Called after
+    /// every check / install and whenever the installed set changes, so the rows always
+    /// reflect what the host currently has on disk.
+    /// </summary>
+    private void RefreshOnlinePlugins()
+    {
+        OnlineItems.Clear();
+
+        var coordinator = PluginUpdates;
+        if (coordinator is null)
+        {
+            OnlineStatusText = "在线插件不可用";
+            return;
+        }
+
+        var installedVersions = _panelService.LoadedPlugins
+            .GroupBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Version, StringComparer.OrdinalIgnoreCase);
+
+        if (coordinator.Report is { } report)
+        {
+            // Rows needing an action come first (updates, then blocked updates, then installs).
+            foreach (var candidate in report.Updates)
+                OnlineItems.Add(new OnlinePluginItemVm(candidate.Release, candidate.InstalledVersion, compatible: true));
+
+            foreach (var release in report.Incompatible)
+                OnlineItems.Add(new OnlinePluginItemVm(release, installedVersions.GetValueOrDefault(release.Id), compatible: false));
+
+            foreach (var release in report.NotInstalled)
+                OnlineItems.Add(new OnlinePluginItemVm(release, installedVersion: null, compatible: true));
+        }
+
+        OnlineStatusText = coordinator.Cached is { } cached
+            ? $"{_onlineErrorText}上次检查：{cached.LastCheckUtc.ToLocalTime():MM-dd HH:mm}　·　可更新 {cached.Updates.Count} 个"
+            : (_onlineErrorText ?? "尚未检查");
+
+        OnPropertyChanged(nameof(HasNoOnlineItems));
     }
 
     private void OnPluginEnabledToggled(object sender, RoutedEventArgs e)
@@ -827,6 +938,348 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             Controls.ThemedMessageBox.Inform(this, "卸载失败", result.Message, error: true);
     }
 
+    // ── Online plugins / plugin updates ──────────────────────────────────────
+
+    /// <summary>
+    /// Re-syncs the cards from <see cref="PluginUpdates"/>. Called by App.xaml.cs (on the
+    /// dispatcher) after every coordinator state change, which is how the silent startup
+    /// check reaches the UI without the settings window asking for it.
+    /// </summary>
+    public void OnPluginUpdatesChanged()
+    {
+        OnPropertyChanged(nameof(HasPluginUpdates));
+        OnPropertyChanged(nameof(IsCheckingUpdates));
+        OnPropertyChanged(nameof(CanCheckUpdates));
+
+        // In place, so a check finishing does not rebuild (and flicker) the installed list.
+        foreach (var vm in PluginItems)
+            vm.SetUpdateState(PluginUpdates?.LatestVersionFor(vm.Id), PluginUpdates?.IsIncompatibleFor(vm.Id) == true);
+
+        RefreshOnlinePlugins();
+    }
+
+    private async void OnCheckPluginUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        if (PluginUpdates is not { } coordinator || coordinator.IsChecking) return;
+
+        try
+        {
+            var report = await coordinator.CheckNowAsync();
+            _onlineErrorText = null;
+            StatusText = report.Updates.Count > 0
+                ? $"发现 {report.Updates.Count} 个插件可更新。"
+                : "所有插件均为最新。";
+        }
+        catch (PluginUpdateException ex)
+            when (ex.Failure is PluginUpdateFailure.Network or PluginUpdateFailure.Format)
+        {
+            // A check the user asked for reports its failure in a dialog, not just a status line.
+            _onlineErrorText = $"{ex.Title}，以下是上次结果";
+            StatusText = $"{ex.Title}：{ex.Message}";
+            Controls.ThemedMessageBox.Inform(this, ex.Title, ex.Message, error: true);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Plugin update check failed unexpectedly.", ex);
+            StatusText = $"检查更新失败：{ex.Message}";
+        }
+        finally
+        {
+            // The coordinator raises Changed from a worker thread; App marshals it, but that
+            // callback is queued behind this continuation — refresh here so the result is
+            // visible the moment the await resumes.
+            OnPluginUpdatesChanged();
+        }
+    }
+
+    /// <summary>Installs or updates a plugin from the "在线插件" card.</summary>
+    private async void OnOnlinePluginActionClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string pluginId }) return;
+        var row = OnlineItems.FirstOrDefault(r => string.Equals(r.Id, pluginId, StringComparison.OrdinalIgnoreCase));
+        if (row is null || !row.CanAct) return;
+
+        row.IsBusy = true;
+        try
+        {
+            var result = await PluginUpdates!.InstallAsync(row.Release, new Progress<int>(p => row.Progress = p));
+            if (!result.Success)
+            {
+                Controls.ThemedMessageBox.Inform(this, "安装失败", result.Message, error: true);
+                StatusText = result.Message;
+                return;
+            }
+
+            StatusText = row.IsInstalled ? $"{row.Name} 已更新到 {row.Version}。" : $"{row.Name} 已安装。";
+            // The install already reloaded the plugin host on this thread; a second
+            // reload would only repeat the unload/GC wait.
+            RefreshPlugins();
+        }
+        catch (PluginUpdateException ex)
+        {
+            Controls.ThemedMessageBox.Inform(this, ex.Title, ex.Message, error: true);
+            StatusText = $"{ex.Title}：{ex.Message}";
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Online install of plugin '{pluginId}' failed.", ex);
+            Controls.ThemedMessageBox.Inform(this, "安装失败", ex.Message, error: true);
+        }
+        finally
+        {
+            row.IsBusy = false;
+            OnPluginUpdatesChanged();
+        }
+    }
+
+    // ── Host (Decklet itself) update ─────────────────────────────────────────
+
+    /// <summary>Owned by App.xaml.cs, shared through PanelService; null without a feed.</summary>
+    private Services.HostUpdateCoordinator? HostUpdates => _panelService?.HostUpdates;
+
+    private string? _hostErrorText;
+
+    private Platform.HostReleaseInfo? HostRelease => HostUpdates?.LatestKnown;
+
+    /// <summary>Secondary line under the card title: checking / downloading / last result.</summary>
+    public string HostUpdateStatusText
+    {
+        get
+        {
+            if (HostUpdates is not { } c) return string.Empty;
+            if (c.IsDownloading) return $"正在下载 v{HostRelease?.Version} …";
+            if (c.IsChecking) return "正在检查…";
+            var prefix = _hostErrorText is { } err ? $"{err}，" : string.Empty;
+            var current = $"v{c.CurrentVersion.ToString(3)}";
+            if (c.CheckedThisProcess)
+                return c.Available is { } found
+                    ? $"{prefix}刚刚检查：发现新版本 v{found.Version}（当前 {current}）"
+                    : $"{prefix}刚刚检查：{current} 已是最新";
+            if (c.Cached is not { } cached)
+                return "尚未检查";
+
+            var when = cached.LastCheckUtc.LocalDateTime.ToString("M月d日 HH:mm");
+            return cached.Latest is { } r
+                ? $"{prefix}上次检查 {when}：发现新版本 v{r.Version}（当前 {current}）"
+                : $"{prefix}上次检查 {when}：{current} 已是最新";
+        }
+    }
+
+    public bool CanCheckHostUpdate => HostUpdates is { IsChecking: false, IsDownloading: false };
+
+    public bool HostReleaseVisibility => HostRelease is not null;
+
+    public string HostUpdateActionText => HostUpdates?.InstallerPath is not null ? "启动安装…"
+        : HostUpdates?.IsDownloading == true ? "下载中…"
+        : "下载并安装";
+
+    public bool CanDownloadHostUpdate => HostUpdates is { IsChecking: false, IsDownloading: false, InstallerPath: null };
+
+    public bool HostProgressVisibility => HostUpdates?.IsDownloading == true;
+
+    public bool HostDownloadIndeterminate => HostUpdates is { IsDownloading: true, DownloadPercent: < 0 };
+
+    public double HostDownloadPercent => Math.Max(0, HostUpdates?.DownloadPercent ?? 0);
+
+    /// <summary>Re-reads the coordinator into the card. Called by App.xaml.cs on the dispatcher after every change.</summary>
+    public void OnHostUpdatesChanged() => RefreshHostUpdateUi();
+
+    private void RefreshHostUpdateUi()
+    {
+        if (HostUpdateCard is null) return; // XAML not parsed yet
+
+        HostUpdateCard.Visibility = HostUpdates is null ? Visibility.Collapsed : Visibility.Visible;
+        OnPropertyChanged(nameof(HostUpdateStatusText));
+        OnPropertyChanged(nameof(CanCheckHostUpdate));
+        OnPropertyChanged(nameof(HostReleaseVisibility));
+        OnPropertyChanged(nameof(HostUpdateActionText));
+        OnPropertyChanged(nameof(CanDownloadHostUpdate));
+        OnPropertyChanged(nameof(HostProgressVisibility));
+        OnPropertyChanged(nameof(HostDownloadIndeterminate));
+        OnPropertyChanged(nameof(HostDownloadPercent));
+
+        if (HostRelease is not { } release) return;
+        HostReleaseVersionText.Text = $"v{release.Version}";
+        var size = FormatBytes(release.SizeBytes);
+        HostReleaseMetaText.Text = size is null
+            ? string.Empty
+            : release.PublishedAt is { } at ? $"{at.LocalDateTime:yyyy-MM-dd} · {size}" : size;
+        var hasNotes = Uri.TryCreate(release.NotesUrl, UriKind.Absolute, out var notesUri);
+        HostNotesLink.NavigateUri = notesUri;
+        // Hyperlink is an inline, not an element: the enclosing TextBlock owns Visibility.
+        HostNotesText.Visibility = hasNotes ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static string? FormatBytes(long bytes)
+        => bytes <= 0 ? null
+            : bytes < 1024 * 1024 ? $"{bytes / 1024.0:0.#} KB"
+            : $"{bytes / 1024.0 / 1024.0:0.#} MB";
+
+    private async void OnCheckHostUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        if (HostUpdates is not { } coordinator || coordinator.IsChecking || coordinator.IsDownloading) return;
+
+        try
+        {
+            var release = await coordinator.CheckNowAsync();
+            _hostErrorText = null;
+            StatusText = release is null ? "Decklet 已是最新。" : $"发现新版本 v{release.Version}。";
+        }
+        catch (HostUpdateException ex)
+        {
+            // A check the user asked for reports its failure in a dialog, not just a status line.
+            _hostErrorText = ex.Title;
+            StatusText = $"{ex.Title}：{ex.Message}";
+            Controls.ThemedMessageBox.Inform(this, ex.Title, ex.Message, error: true);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Host update check failed unexpectedly.", ex);
+            StatusText = $"检查更新失败：{ex.Message}";
+        }
+        finally
+        {
+            // The coordinator's Changed event is marshalled by App behind this continuation;
+            // refresh here so the result shows the moment the await resumes.
+            RefreshHostUpdateUi();
+        }
+    }
+
+    /// <summary>
+    /// Downloads the installer, verifies it, starts it with /UPDATE=1 and shuts Decklet
+    /// down so the installer can replace the files; the installer relaunches Decklet.
+    /// </summary>
+    private async void OnInstallHostUpdateClick(object sender, RoutedEventArgs e)
+    {
+        if (HostUpdates is not { IsChecking: false, IsDownloading: false } coordinator
+            || coordinator.LatestKnown is not { } release)
+            return;
+
+        var size = FormatBytes(release.SizeBytes);
+        var confirm = Controls.ThemedMessageBox.Confirm(
+            this,
+            "安装更新",
+            $"将下载 Decklet v{release.Version}{(size is null ? "" : $"（{size}）")}并启动安装程序。" +
+            "Decklet 会先关闭，安装完成后自动重新启动。",
+            confirmText: "下载并安装",
+            cancelText: "取消");
+        if (!confirm) return;
+
+        try
+        {
+            await coordinator.DownloadAndInstallAsync(release);
+            Log.Info($"Host update: installer for v{release.Version} started; shutting down.");
+            // Shutdown closes this (modal) window too; OnExit in App.xaml.cs tears down the
+            // tray and the background services so the installer can overwrite the program.
+            System.Windows.Application.Current.Shutdown();
+        }
+        catch (HostUpdateException ex)
+        {
+            Controls.ThemedMessageBox.Inform(this, ex.Title, ex.Message, error: true);
+            StatusText = $"{ex.Title}：{ex.Message}";
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Host update download failed unexpectedly.", ex);
+            Controls.ThemedMessageBox.Inform(this, "更新失败", ex.Message, error: true);
+        }
+    }
+
+    private void OnHostNotesNavigate(object sender, RequestNavigateEventArgs e)
+    {
+        if (HostRelease is { } release && !string.IsNullOrEmpty(release.NotesUrl))
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(release.NotesUrl) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Log.Warn($"Could not open release notes: {ex.Message}");
+            }
+        }
+        e.Handled = true;
+    }
+
+    private void OnAutoCheckUpdatesToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        _settings.AutoCheckUpdates = AutoCheckUpdatesToggle.IsChecked == true;
+    }
+
+    /// <summary>Updates an installed plugin from the "更新" button on its own card.</summary>
+    private async void OnUpdatePluginClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string pluginId }) return;
+
+        var vm = PluginItems.FirstOrDefault(p => string.Equals(p.Id, pluginId, StringComparison.OrdinalIgnoreCase));
+        var coordinator = PluginUpdates;
+        var release = coordinator?.Report?.Updates
+            .FirstOrDefault(u => string.Equals(u.Release.Id, pluginId, StringComparison.OrdinalIgnoreCase))?.Release;
+        if (vm is null || coordinator is null || !vm.CanUpdate)
+            return;
+
+        // The card button works from the last check's report; without one (badge came from the
+        // persisted summary of an earlier run) there is no download URL yet, so check first.
+        if (release is null)
+        {
+            StatusText = "正在获取插件信息…";
+            try
+            {
+                await coordinator.CheckNowAsync();
+            }
+            catch (PluginUpdateException ex)
+            {
+                Controls.ThemedMessageBox.Inform(this, ex.Title, ex.Message, error: true);
+                return;
+            }
+            finally
+            {
+                OnPluginUpdatesChanged();
+            }
+
+            release = coordinator.Report?.Updates
+                .FirstOrDefault(u => string.Equals(u.Release.Id, pluginId, StringComparison.OrdinalIgnoreCase))?.Release;
+            if (release is null)
+            {
+                StatusText = $"{vm.Name} 已是最新。";
+                return;
+            }
+        }
+
+        vm.IsUpdating = true;
+        try
+        {
+            var result = await coordinator.InstallAsync(release, new Progress<int>(p => vm.UpdateProgress = p));
+            if (!result.Success)
+            {
+                Controls.ThemedMessageBox.Inform(this, "更新失败", result.Message, error: true);
+                StatusText = result.Message;
+                return;
+            }
+
+            StatusText = $"{vm.Name} 已更新到 {release.Version}。";
+            // The install already reloaded the plugin host on this thread; a second
+            // reload would only repeat the unload/GC wait.
+            RefreshPlugins();
+        }
+        catch (PluginUpdateException ex)
+        {
+            Controls.ThemedMessageBox.Inform(this, ex.Title, ex.Message, error: true);
+            StatusText = $"{ex.Title}：{ex.Message}";
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Update of plugin '{pluginId}' failed.", ex);
+            Controls.ThemedMessageBox.Inform(this, "更新失败", ex.Message, error: true);
+        }
+        finally
+        {
+            vm.IsUpdating = false;
+            OnPluginUpdatesChanged();
+        }
+    }
+
     private void OnOpenPluginsFolderClick(object sender, RoutedEventArgs e)
     {
         try
@@ -916,6 +1369,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             _settings.Panel.ButtonSize = (int)Math.Round(PanelButtonSize);
             _settings.Panel.Opacity = PanelOpacity;
             _settings.Panel.FollowMouse = FollowMouseToggle.IsChecked == true;
+            _settings.AutoCheckUpdates = AutoCheckUpdatesToggle.IsChecked == true;
             _settings.Theme = ThemeComboBox.SelectedIndex switch
             {
                 1 => AppTheme.Light,

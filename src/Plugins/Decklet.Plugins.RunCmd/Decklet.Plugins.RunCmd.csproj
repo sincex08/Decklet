@@ -9,6 +9,12 @@
     <RootNamespace>Decklet.Plugins.RunCmd</RootNamespace>
     <AssemblyName>Decklet.Plugins.RunCmd</AssemblyName>
     <Description>在指定目录执行预设命令的 Decklet 插件（如启动 nginx）</Description>
+
+    <!-- plugin.json is the single source of truth for the version: the host, the
+         update index and the DLL's file version all read it from there. -->
+    <PluginManifestJson>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\plugin.json'))</PluginManifestJson>
+    <PluginManifestVersion>$([System.Text.RegularExpressions.Regex]::Match($(PluginManifestJson), '"version"\s*:\s*"([^"]+)"').Groups[1].Value)</PluginManifestVersion>
+    <Version>$(PluginManifestVersion)</Version>
   </PropertyGroup>
 
   <ItemGroup>

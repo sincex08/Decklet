@@ -55,6 +55,99 @@ public sealed class PluginItemVm : INotifyPropertyChanged
 
     public string ActionCountText => $"{ActionCount} 个动作";
 
+    /// <summary>Display text for the update button: "更新 → 1.0.2".</summary>
+    public string UpdateButtonText => $"更新 → {LatestVersion}";
+
+    private string? _latestVersion;
+
+    /// <summary>Newest published version when it is newer than <see cref="Version"/>; null when up to date.</summary>
+    public string? LatestVersion
+    {
+        get => _latestVersion;
+        private set
+        {
+            if (_latestVersion == value) return;
+            _latestVersion = value;
+            OnPropertyChanged(nameof(LatestVersion));
+            OnPropertyChanged(nameof(HasUpdate));
+            OnPropertyChanged(nameof(UpdateVisibility));
+            OnPropertyChanged(nameof(UpdateBadgeVisibility));
+            OnPropertyChanged(nameof(UpdateButtonText));
+        }
+    }
+
+    private bool _isIncompatible;
+
+    /// <summary>A newer release exists but needs a newer Decklet — shown as a hint, no button.</summary>
+    public bool IsIncompatible
+    {
+        get => _isIncompatible;
+        private set
+        {
+            if (_isIncompatible == value) return;
+            _isIncompatible = value;
+            OnPropertyChanged(nameof(IsIncompatible));
+            OnPropertyChanged(nameof(IncompatibleText));
+            OnPropertyChanged(nameof(UpdateBadgeVisibility));
+            OnPropertyChanged(nameof(UpdateVisibility));
+        }
+    }
+
+    private bool _isUpdating;
+
+    public bool IsUpdating
+    {
+        get => _isUpdating;
+        set
+        {
+            if (_isUpdating == value) return;
+            _isUpdating = value;
+            OnPropertyChanged(nameof(IsUpdating));
+            OnPropertyChanged(nameof(IsBusy));
+            OnPropertyChanged(nameof(CanUpdate));
+        }
+    }
+
+    private int _updateProgress;
+
+    /// <summary>Download progress 0–100 while <see cref="IsUpdating"/>.</summary>
+    public int UpdateProgress
+    {
+        get => _updateProgress;
+        set
+        {
+            if (_updateProgress == value) return;
+            _updateProgress = value;
+            OnPropertyChanged(nameof(UpdateProgress));
+            OnPropertyChanged(nameof(UpdateProgressText));
+        }
+    }
+
+    public string UpdateProgressText => $"下载中 {UpdateProgress}%";
+
+    public bool HasUpdate => LatestVersion is not null && !IsIncompatible;
+
+    /// <summary>The update button is clickable only when an update exists and none is running.</summary>
+    public bool CanUpdate => HasUpdate && !IsUpdating;
+
+    public System.Windows.Visibility UpdateVisibility
+        => HasUpdate ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+
+    public System.Windows.Visibility UpdateBadgeVisibility
+        => LatestVersion is not null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+
+    /// <summary>Card actions (uninstall / toggle) are disabled while an update installs.</summary>
+    public bool IsBusy => IsUpdating;
+
+    public string IncompatibleText => $"新版本 {LatestVersion} 需要更新 Decklet";
+
+    /// <summary>Sets the update state from the coordinator; null clears it.</summary>
+    public void SetUpdateState(string? latestVersion, bool incompatible)
+    {
+        IsIncompatible = incompatible;
+        LatestVersion = latestVersion;
+    }
+
     /// <summary>Name/description/avatar fade when disabled; the toggle itself stays legible.</summary>
     public double ContentOpacity => IsEnabled ? 1.0 : 0.6;
 

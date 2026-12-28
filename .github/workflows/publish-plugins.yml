@@ -1,0 +1,48 @@
+name: Publish plugins
+
+# Builds the plugins, packs plugins-dist\<id>-<version>.zip + index.json, and uploads them
+# to the rolling "plugins" release that PluginUpdateService downloads the update feed from
+# (releases/download/plugins/index.json). Superseded plugin zips on that release are removed.
+#
+# Trigger: Actions tab -> "Run workflow" (builds the selected branch), or push a tag
+# named plugins-v*. Host releases (v* tags) are untouched; plugin versions live in each
+# plugin.json, so no tag is needed for a plugin bump.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'plugins-v*'
+
+permissions:
+  contents: write   # create the release/tag on first publish and upload assets
+
+concurrency:
+  group: publish-plugins
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build, pack and index plugins
+        shell: pwsh
+        run: >-
+          ./build-plugins.ps1
+          -ReleaseBaseUrl "https://github.com/${{ github.repository }}/releases/download/plugins"
+
+      - name: Upload to the "plugins" release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          ./publish-plugins.ps1
+          -Repo "${{ github.repository }}"
+          -Tag plugins
+          -Target "${{ github.sha }}"

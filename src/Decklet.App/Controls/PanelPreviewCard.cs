@@ -178,7 +178,7 @@ public sealed class PanelPreviewCard : UserControl
     private List<IActionProvider> GetWorkingProviders()
     {
         var order = _workingPanel.SlotOrder ?? new List<string>();
-        return _panelService.ActionProviders.Values
+        return _panelService.ActionProviders
             .OrderBy(p =>
             {
                 var i = order.IndexOf(p.Descriptor.TypeId);

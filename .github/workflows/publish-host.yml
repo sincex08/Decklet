@@ -1,0 +1,85 @@
+name: Publish Decklet
+
+# Builds Decklet-Setup-<version>.exe and attaches it to a GitHub release named after the
+# pushed tag. HostUpdateService reads "releases/latest" and downloads the asset named
+# Decklet-Setup-<a.b.c>.exe from it, so the tag MUST be vX.Y.Z and match <Version> in
+# src/Decklet.App/Decklet.App.csproj (verified below before anything is built).
+#
+# Trigger: push a tag v*, or Actions tab -> "Run workflow" on a branch (builds the setup
+# as an artifact only — no release — so a build can be checked before tagging).
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # create the release and upload the setup
+
+concurrency:
+  group: publish-host
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Verify the tag matches <Version>
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          # -getProperty prints the bare value ("1.0.2"), not a JSON document.
+          $version = (dotnet msbuild src/Decklet.App/Decklet.App.csproj -getProperty:Version | Out-String).Trim().Trim('"')
+          $tag = "${{ github.ref_name }}"
+          if ($tag -ne "v$version") {
+            throw "Tag '$tag' does not match <Version> '$version' in src/Decklet.App/Decklet.App.csproj; the updater would download a setup it cannot match."
+          }
+          Write-Host "Tag $tag matches <Version> $version."
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Add the Simplified Chinese language file (unofficial)
+        shell: pwsh
+        run: |
+          # Inno Setup ships without ChineseSimplified.isl; build-installer.ps1 requires it.
+          # The compiler wants UTF-8 with BOM, which the repository copy may lack.
+          $isl = "${env:ProgramFiles(x86)}\Inno Setup 6\Languages\ChineseSimplified.isl"
+          Invoke-WebRequest "https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_3/Files/Languages/Unofficial/ChineseSimplified.isl" -OutFile $isl
+          $bytes = [IO.File]::ReadAllBytes($isl)
+          if (-not ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)) {
+            [IO.File]::WriteAllBytes($isl, [byte[]](0xEF, 0xBB, 0xBF) + $bytes)
+          }
+
+      - name: Build the setup
+        shell: pwsh
+        run: ./build-installer.ps1
+
+      - name: Keep the setup as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Decklet-Setup
+          path: installer/out/Decklet-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Create the release and attach the setup
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $setup = Get-ChildItem installer/out/Decklet-Setup-*.exe | Select-Object -First 1
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --verify-tag --title $tag --generate-notes --latest
+          }
+          gh release upload $tag --clobber $setup.FullName
+          Write-Host "Attached $($setup.Name) to $tag."

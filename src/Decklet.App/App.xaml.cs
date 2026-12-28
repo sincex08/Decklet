@@ -22,6 +22,8 @@ namespace Decklet.App;
 public partial class App : System.Windows.Application
 {
     private AppShell? _shell;
+    private Services.PluginUpdateCoordinator? _pluginUpdates;
+    private Services.HostUpdateCoordinator? _hostUpdates;
     private ConfigStore? _configStore;
     private PluginHost? _pluginHost;
     private PanelService? _panelService;
@@ -73,6 +75,31 @@ public partial class App : System.Windows.Application
         // Panel orchestrator
         _panelService = new PanelService(_configStore, _pluginHost);
 
+        // Plugin update feed: the settings page checks/installs on demand, and one silent
+        // check runs a few seconds after startup (24 h cache in <data>/plugin-update-state.json).
+        // DECKLET_PLUGIN_INDEX_URL points the updater at a different index (a local HTTP server
+        // while testing a release); unset means the public repo's "plugins" release.
+        var indexOverride = Environment.GetEnvironmentVariable("DECKLET_PLUGIN_INDEX_URL");
+        _pluginUpdates = new PluginUpdateCoordinator(
+            _pluginHost,
+            Path.Combine(dataDir, "plugin-update-state.json"),
+            indexUrl: Uri.TryCreate(indexOverride, UriKind.Absolute, out var overrideUri) ? overrideUri : null);
+        _pluginUpdates.Changed += (_, _) => Dispatcher.BeginInvoke(new Action(() => _settingsWindow?.OnPluginUpdatesChanged()));
+        _panelService.AttachPluginUpdates(_pluginUpdates);
+
+        // Host update feed: GitHub "latest" release of the public repo. DECKLET_RELEASES_URL
+        // points at another endpoint while testing (a local server serving a release document).
+        var releasesOverride = Environment.GetEnvironmentVariable("DECKLET_RELEASES_URL");
+        _hostUpdates = new Services.HostUpdateCoordinator(
+            Path.Combine(dataDir, "host-update-state.json"),
+            releasesUrl: Uri.TryCreate(releasesOverride, UriKind.Absolute, out var releasesUri) ? releasesUri : null,
+            // Explicit: the coordinator lives in App but the service must compare against
+            // the running Decklet, not against whatever assembly happens to default it.
+            currentVersion: typeof(App).Assembly.GetName().Version);
+        _hostUpdates.Changed += (_, _) => Dispatcher.BeginInvoke(new Action(() => _settingsWindow?.OnHostUpdatesChanged()));
+        _hostUpdates.FoundUpdate += release => Dispatcher.BeginInvoke(new Action(() => OnHostUpdateFound(release)));
+        _panelService.AttachHostUpdates(_hostUpdates);
+
         // Load config up-front so the settings window (and anything else touching
         // CurrentConfig) works before the panel has ever been opened.
         _panelService.Initialize();
@@ -114,10 +141,26 @@ public partial class App : System.Windows.Application
         _shell.Initialize();
 
         Log.Info("Decklet started.");
+        // One silent check per source after startup; both honour the 24 h caches written by
+        // the previous run, so a machine that is restarted all day makes ~1 request/day each.
+        if (_panelService.CurrentConfig.AutoCheckUpdates)
+        {
+            _pluginUpdates.StartBackgroundCheck(TimeSpan.FromSeconds(5), TimeSpan.FromHours(24));
+            _hostUpdates.StartBackgroundCheck(TimeSpan.FromSeconds(8), TimeSpan.FromHours(24));
+        }
     }
 
     private void OnSettingsRequested()
         => OpenSettings(panel: null);
+
+    /// <summary>Balloon for a newer Decklet found by the background check; click opens the update card.</summary>
+    private void OnHostUpdateFound(Platform.HostReleaseInfo release)
+    {
+        if (_settingsWindow is { IsVisible: true })
+            return; // the settings page is already showing the update card
+        _shell?.ShowBalloonTip("Decklet 有新版本", $"v{release.Version} 可以下载了，点击查看。",
+            onClick: () => OpenSettings("General"));
+    }
 
     /// <summary>
     /// Opens (or reuses) the settings window, optionally landing on a named panel:
@@ -203,7 +246,7 @@ public partial class App : System.Windows.Application
                 Log.Info("Reloaded plugins + config.");
                 var pluginCount = _pluginHost.LoadedPlugins.Count;
                 var errorCount = _pluginHost.LoadErrors.Count;
-                var summary = $"已加载 {pluginCount} 个插件，面板共有 {_pluginHost.ActionProviders.Count} 个按钮";
+                var summary = $"已加载 {pluginCount} 个插件，面板共有 {_panelService.ActionProviders.Count} 个按钮";
                 _panelService.NotifyUser("插件已重新加载",
                     errorCount > 0 ? $"{summary}，{errorCount} 个加载失败（见设置页）。" : $"{summary}。");
             }, TaskScheduler.FromCurrentSynchronizationContext());
@@ -253,6 +296,8 @@ public partial class App : System.Windows.Application
             // 蓝牙服务先停：避免退出后还有传输线程在写日志/托盘。
             StopClipHopperBlocking();
             _shell?.Dispose();
+            _pluginUpdates?.Dispose();
+            _hostUpdates?.Dispose();
             _pluginHost?.Dispose();
         }
         catch (Exception ex)

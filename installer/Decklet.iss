@@ -126,6 +126,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 ; 安装结束后由用户决定是否立即启动。
 Filename: "{app}\{#AppExeName}"; Description: "{cm:RunDecklet}"; Flags: nowait postinstall skipifsilent
+; 静默更新（Decklet 以 /SILENT /NORESTART /UPDATE=1 启动本安装包）：安装完成后直接重新启动程序。
+; 不带 postinstall，所以非静默安装不会出现复选框；Check: 保证只有更新流程会触发。
+Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: ShouldRelaunchAfterUpdate
 
 [UninstallRun]
 ; 卸载前先退出正在运行的实例（单实例互斥体名 Global\Decklet_SingleInstance，--exit 见 Program.cs）。
@@ -146,6 +149,22 @@ const
 var
   RuntimeDownloadPage: TDownloadWizardPage;
   RuntimeInstalledBySetup: Boolean;
+
+// ── 静默更新 ──────────────────────────────────────────────────────────────
+// Decklet 检查到新版本后下载安装包并以 "/SILENT /NORESTART /UPDATE=1" 启动：不显示任何
+// 页面，安装完成后由 [Run] 重新启动程序。其余行为（任务选择沿用上次、自启值处理、
+// 运行时检测）与手动升级完全一致，这里只识别 UPDATE 参数。
+
+function IsUpdateInstall(): Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+// 本机 Inno Setup 6.7 的 [Run] Check 只接受无参原型（带 Params: String 会报 Invalid prototype）。
+function ShouldRelaunchAfterUpdate(): Boolean;
+begin
+  Result := IsUpdateInstall();
+end;
 
 // ── .NET Desktop Runtime 检测 ─────────────────────────────────────────────
 //

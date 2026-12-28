@@ -1,11 +1,16 @@
-# Builds the four Decklet v2 plugins, stages them as seed plugins under the
-# framework-dependent publish folder, and packs one distributable zip per plugin.
+# Builds the Decklet plugins, stages them as seed plugins under the framework-dependent
+# publish folder, and packs plugins-dist\<id>-<version>.zip plus index.json — the update
+# feed PluginUpdateService downloads from the "plugins" GitHub release.
 # Safe to run before build-installer.ps1: missing publish dirs are created on demand.
 
 param(
     # Publish folder whose plugins\seed directory the plugins are staged into.
     # build-installer.ps1 passes its framework-dependent output folder here.
-    [string]$PublishDir = (Join-Path $PSScriptRoot 'publish-framework-dependent')
+    [string]$PublishDir = (Join-Path $PSScriptRoot 'publish-framework-dependent'),
+
+    # Base URL the zips will be downloadable from once uploaded; written into index.json
+    # as <base>/<id>-<version>.zip. Must match the tag the publish step uploads to.
+    [string]$ReleaseBaseUrl = 'https://github.com/sincex08/Decklet/releases/download/plugins'
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
@@ -16,8 +21,6 @@ $distRoot = Join-Path $repoRoot 'plugins-dist'
 
 $plugins = @(
     @{ Id = 'decklet.viewip';    Project = 'Decklet.Plugins.ViewIp' },
-    @{ Id = 'decklet.clock';     Project = 'Decklet.Plugins.Clock' },
-    @{ Id = 'decklet.clipboard'; Project = 'Decklet.Plugins.Clipboard' },
     @{ Id = 'decklet.runcmd';    Project = 'Decklet.Plugins.RunCmd' }
 )
 
@@ -26,6 +29,14 @@ function Read-PluginManifest([string]$path) {
     [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
 }
 
+# [version] leaves missing parts as -1; normalise so '1.0.1' equals a DLL's '1.0.1.0'.
+function Normalize-Version([version]$v) {
+    New-Object version ($v.Major, $v.Minor, [Math]::Max(0, $v.Build), [Math]::Max(0, $v.Revision))
+}
+
+# The seed must mirror exactly what this build ships: a plugin dropped from $plugins
+# would otherwise survive from an earlier run and still be bundled into the installer.
+if (Test-Path $seedRoot) { Remove-Item $seedRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $seedRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
 
@@ -65,19 +76,62 @@ foreach ($plugin in $plugins) {
     Copy-Item $contractsWpfDll -Destination $stageDir
     Copy-Item $manifest -Destination $stageDir
 
-    # Pack plugins-dist/<pluginId>.zip with <pluginId>/ as the top-level folder.
-    $zip = Join-Path $distRoot "$id.zip"
+    # The DLL's file version must be the manifest version (csproj reads plugin.json), so a
+    # plugin's version is the same number everywhere: plugin.json, DLL properties, index.json.
+    $fileVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($pluginDll).FileVersion
+    if (-not $fileVersion -or (Normalize-Version ([version]$fileVersion)) -ne (Normalize-Version ([version]$version))) {
+        throw "$projectName.dll has file version '$fileVersion' but plugin.json says '$version' ($manifest)"
+    }
+
+    # Pack plugins-dist/<pluginId>-<version>.zip with <pluginId>/ as the top-level folder.
+    $zipName = "$id-$version.zip"
+    $zip = Join-Path $distRoot $zipName
     if (Test-Path $zip) { Remove-Item $zip -Force }
     Compress-Archive -Path $stageDir -DestinationPath $zip -CompressionLevel Optimal
 
-    $built += [pscustomobject]@{ Id = $id; Version = $version; Zip = $zip }
+    $minHost = if ($manifestJson.PSObject.Properties['minHostVersion']) { [string]$manifestJson.minHostVersion } else { $null }
+    $notes = if ($manifestJson.PSObject.Properties['notes']) { [string]$manifestJson.notes } else { $null }
+    $built += [pscustomobject]@{
+        Id = $id; Version = $version; MinHostVersion = $minHost; Notes = $notes
+        Name = [string]$manifestJson.name; Description = [string]$manifestJson.description
+        Zip = $zip; ZipName = $zipName; ZipInfo = (Get-Item $zip)
+    }
     Write-Host "  staged: $stageDir"
-    Write-Host "  packed: $zip"
+    Write-Host "  packed: $zip ($([math]::Round((Get-Item $zip).Length / 1KB, 1)) KB)"
 }
 
-Write-Host ""
-Write-Host "=== Plugins built, staged and packed ==="
-$built | ForEach-Object {
-    $zip = Get-Item $_.Zip
-    Write-Host ("  {0,-18} v{1,-8} {2}  ({3} KB)" -f $_.Id, $_.Version, $zip.Name, [math]::Round($zip.Length / 1KB, 1))
+# Drop zips of plugins this build no longer produces.
+$builtNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($name in $built.ZipName) { [void]$builtNames.Add($name) }
+foreach ($stale in (Get-ChildItem $distRoot -Filter '*.zip' | Where-Object { -not $builtNames.Contains($_.Name) })) {
+    Remove-Item $stale.FullName -Force
+    Write-Host "  removed stale $($stale.Name)"
 }
+
+# index.json — the update feed. Uploaded next to the zips; PluginUpdateService parses it.
+$index = [ordered]@{
+    generatedAt = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    plugins = @($built | ForEach-Object {
+        $entry = [ordered]@{
+            id = $_.Id
+            version = $_.Version
+            name = $_.Name
+            description = $_.Description
+            url = "$($ReleaseBaseUrl.TrimEnd('/'))/$($_.ZipName)"
+            sha256 = (Get-FileHash $_.Zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            size = $_.ZipInfo.Length
+        }
+        if ($_.MinHostVersion) { $entry.minHostVersion = $_.MinHostVersion }
+        if ($_.Notes) { $entry.notes = $_.Notes }
+        $entry
+    })
+}
+$indexPath = Join-Path $distRoot 'index.json'
+[System.IO.File]::WriteAllText($indexPath, ($index | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding $false))
+
+Write-Host ""
+Write-Host "=== Plugins built, staged and packed ($distRoot) ==="
+$built | ForEach-Object {
+    Write-Host ("  {0,-18} v{1,-8} {2,-28} {3,7} KB" -f $_.Id, $_.Version, $_.ZipName, [math]::Round($_.ZipInfo.Length / 1KB, 1))
+}
+Write-Host "  index: $indexPath  (urls under $ReleaseBaseUrl)"
