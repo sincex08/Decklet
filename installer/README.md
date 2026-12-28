@@ -17,6 +17,23 @@ winget install JRSoftware.InnoSetup          # Inno Setup 6.5+，装到 %LOCALAP
 
 版本号来自 `src/Decklet.App/Decklet.App.csproj` 的 `<Version>`（必须三段 `a.b.c`）。
 
+## 发布新版本
+
+由 GitHub Actions 构建，本机不用装 Inno Setup（`.github\workflows\`）：
+
+| 做什么 | 怎么触发 | 产物 |
+|---|---|---|
+| 发布主程序 | 改 `Decklet.App.csproj` 的 `<Version>` → 提交 → 推 tag `v<版本>`（必须与 `<Version>` 一致，否则构建失败） | Release `v<版本>`，附件 `Decklet-Setup-<版本>.exe` |
+| 发布插件 | 改各插件 `plugin.json` 的 `version` → 提交 → 推 tag `plugins-v<任意序号>`，或 Actions 页手动运行 | 滚动 Release `plugins`：`index.json` + 各插件 zip（旧 zip 会被替换） |
+
+```powershell
+git tag -a v1.0.3 -m "Decklet 1.0.3"; git push origin v1.0.3
+git tag -a plugins-v2 -m "插件更新";     git push origin plugins-v2
+```
+
+应用内更新读取的就是这两个 Release：主程序读 `releases/latest` 里名为 `Decklet-Setup-<版本>.exe` 的附件（校验 GitHub 给的 sha256 `digest`），
+插件读 `releases/download/plugins/index.json`（每项带 sha256 与最低主程序版本）。所以 Release 必须是公开仓库的非预发布版本，且附件名不能改。
+
 ## 安装行为
 
 | 项目 | 取值 |
