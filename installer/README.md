@@ -39,11 +39,11 @@ git tag -a plugins-v2 -m "插件更新";     git push origin plugins-v2
 | 项目 | 取值 |
 |---|---|
 | 安装范围 | per-user，不需要管理员，不写 HKLM |
-| 安装目录 | 默认 `%LOCALAPPDATA%\Programs\Decklet`；首次安装时显示"选择安装目录"页可改到任意目录（如 `F:\T-Tools\Decklet`），升级沿用上次目录不再询问；也可用 `/DIR="x:\path"` 指定 |
+| 安装目录 | 默认 `%LOCALAPPDATA%\Programs\Decklet`；每次都显示"选择安装目录"页可改到任意目录（如 `F:\T-Tools\Decklet`），升级时预填上次目录（改了就装到新目录，旧目录的文件先卸载）；也可用 `/DIR="x:\path"` 指定 |
 | 选项 | 桌面快捷方式（默认不勾）、开机自启（默认勾，写 `HKCU\...\Run\Decklet`） |
 | 快捷方式 | 开始菜单：Decklet、Decklet 设置（`--settings`） |
 | 依赖 | .NET 10 Desktop Runtime：已安装则跳过；缺失时向导内从微软官方（`aka.ms` 直链）下载并静默安装，需联网 |
-| 升级 | 同 AppId，沿用上次安装目录；若上次取消"开机自启"，会清掉上次写入的 Run 值 |
+| 升级 | 同 AppId，默认沿用上次安装目录（目录页可改）；若上次取消"开机自启"，会清掉上次写入的 Run 值 |
 | 卸载 | 先向运行中的实例发 `Decklet.exe --exit` 等其退出，再删文件/注册表/快捷方式；`%APPDATA%\Decklet`（设置、日志、插件、蓝牙配置）保留 |
 
 ### 运行时检测顺序

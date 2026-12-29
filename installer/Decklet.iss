@@ -37,9 +37,9 @@ AppVerName={#AppName} {#AppVersion}
 ; 在“应用和功能”里显示的名称
 UninstallDisplayName={#AppName}
 DefaultDirName={localappdata}\Programs\{#AppName}
-; 首次安装显示“选择安装目录”页（可改到任意目录，如 F:\T-Tools\Decklet）；
-; 升级时沿用上次目录不再询问（auto：有上一次的安装目录就跳过此页）。
-DisableDirPage=auto
+; 每次都显示“选择安装目录”页（可改到任意目录，如 F:\T-Tools\Decklet）；
+; 升级时页面预填上次目录（UsePreviousAppDir=yes），想换目录直接改即可（旧目录的文件会先卸载）。
+DisableDirPage=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir=out
