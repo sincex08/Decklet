@@ -1,15 +1,12 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Threading;
 using System.Windows;
-using Decklet.App.ClipHopper;
 using Decklet.App.Services;
 using Decklet.App.Theming;
 using Decklet.Contracts;
 using Decklet.Core;
 using Decklet.Platform;
-using Decklet.Services.Cliphopper;
 
 namespace Decklet.App;
 
@@ -27,9 +24,6 @@ public partial class App : System.Windows.Application
     private ConfigStore? _configStore;
     private PluginHost? _pluginHost;
     private PanelService? _panelService;
-    private ClipHopperService? _clipHopper;
-    private CancellationTokenSource? _clipHopperCts;
-    private bool _clipHopperStarted;
     private SettingsWindow? _settingsWindow;
     private DateTime _lastErrorBalloonAt = DateTime.MinValue;
 
@@ -62,18 +56,21 @@ public partial class App : System.Windows.Application
         _configStore = new ConfigStore(dataDir);
 
         // All plugins are folders under <data>/plugins. PluginHost seeds the preinstalled
-        // plugins (only viewip enabled by default) and the enabled.json file on first
-        // discovery — no built-ins are registered here.
+        // plugins (manifests marked defaultEnabled, such as Cliphopper, are switched on by
+        // default) and the enabled.json file on first discovery — no built-ins here.
         var pluginsDir = Path.Combine(dataDir, "plugins");
         _pluginHost = new PluginHost(pluginsDir);
+        // Panel orchestrator. Create it before loading plugins so their Initialize sees the
+        // real host services (tray notifications that open the plugin's settings, data dir).
+        _panelService = new PanelService(_configStore, _pluginHost);
+        _pluginHost.HostServicesFactory =
+            (pluginId, logger) => _panelService.CreatePluginHostServices(pluginId, logger);
+        _panelService.PluginSettingsRequested += (_, pluginId) => OpenPluginSettings(pluginId);
         _pluginHost.DiscoverAndLoad();
 
         // Log what actually registered so a missing provider is obvious in the log file
         // instead of only surfacing as "no provider for action type" when a button is clicked.
         Log.Info($"Action providers available ({_pluginHost.ActionProviders.Count}): {string.Join(", ", _pluginHost.ActionProviders.Keys.OrderBy(k => k, StringComparer.Ordinal))}");
-
-        // Panel orchestrator
-        _panelService = new PanelService(_configStore, _pluginHost);
 
         // Plugin update feed: the settings page checks/installs on demand, and one silent
         // check runs a few seconds after startup (24 h cache in <data>/plugin-update-state.json).
@@ -103,29 +100,6 @@ public partial class App : System.Windows.Application
         // Load config up-front so the settings window (and anything else touching
         // CurrentConfig) works before the panel has ever been opened.
         _panelService.Initialize();
-
-        // ---- 蓝牙剪贴板（ClipHopper，内置服务） ----
-        // 与插件不同：随主程序一起编译发布，不走 PluginHost。面板动作、设置页与
-        // 后台服务共享同一个实例。托盘气泡回调统一封送回 UI 线程。
-        var clipHopper = new ClipHopperService(
-            dataDir,
-            _panelService.HostServices.Logger,
-            (title, message) => Dispatcher.InvokeAsync(() =>
-                _shell?.ShowBalloonTip(title, message,
-                    // A pending pairing is only actionable from the ClipHopper settings
-                    // panel; make the balloon a shortcut there instead of a dead-end hint.
-                    onClick: _clipHopper?.GetPendingPairings().Count > 0
-                        ? () => OpenSettings("Cliphopper")
-                        : null)));
-        clipHopper.AppVersion = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
-        _clipHopper = clipHopper;
-        _panelService.AttachClipHopperService(clipHopper);
-        _panelService.RegisterExternalAction(new SendFilesAction(clipHopper));
-        _panelService.RegisterExternalAction(new OpenReceiveFolderAction(clipHopper));
-        if (clipHopper.Settings.Enabled)
-        {
-            StartClipHopper();
-        }
 
         // Palette must be in place before any window is created.
         ThemeManager.Apply(_panelService.CurrentConfig.Theme);
@@ -164,7 +138,7 @@ public partial class App : System.Windows.Application
 
     /// <summary>
     /// Opens (or reuses) the settings window, optionally landing on a named panel:
-    /// "General" / "Plugins" / "Cliphopper".
+    /// "General" / "Plugins".
     /// </summary>
     private void OpenSettings(string? panel)
     {
@@ -206,6 +180,39 @@ public partial class App : System.Windows.Application
         catch (Exception ex)
         {
             Log.Error("Failed to open the settings window.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Opens a plugin's own settings window (used by clicking a plugin notification).
+    /// Reuses an open settings window; otherwise opens Settings and waits for it to load.
+    /// </summary>
+    private void OpenPluginSettings(string pluginId)
+    {
+        if (_panelService is null || string.IsNullOrWhiteSpace(pluginId))
+            return;
+
+        try
+        {
+            if (_settingsWindow is { IsLoaded: true })
+            {
+                _settingsWindow.Activate();
+                _settingsWindow.OpenPluginSettings(pluginId);
+                return;
+            }
+
+            var window = new SettingsWindow(_panelService);
+            _settingsWindow = window;
+            window.Loaded += (_, _) => window.OpenPluginSettings(pluginId);
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_settingsWindow, window)) _settingsWindow = null;
+            };
+            window.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"Failed to open settings for plugin '{pluginId}'.", ex);
         }
     }
 
@@ -258,47 +265,17 @@ public partial class App : System.Windows.Application
         Shutdown();
     }
 
-    /// <summary>后台线程启动蓝牙剪贴板服务；异常只记日志，不影响主程序。
-    /// 注意：设置页启用/停用走 <see cref="ClipHopperService.ApplySettingsAsync"/> 自管理，
-    /// App 只负责「开机启动」与「退出强停」。</summary>
-    private void StartClipHopper()
-    {
-        if (_clipHopper is null || _clipHopperStarted)
-        {
-            return;
-        }
-        _clipHopperStarted = true;
-        _clipHopperCts ??= new CancellationTokenSource();
-        var cts = _clipHopperCts;
-        var service = _clipHopper;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await service.StartAsync(cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // 正常退出
-            }
-            catch (Exception ex)
-            {
-                Log.Error("ClipHopper 启动失败", ex);
-            }
-        });
-    }
-
     protected override void OnExit(ExitEventArgs e)
     {
         try
         {
             Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
-            // 蓝牙服务先停：避免退出后还有传输线程在写日志/托盘。
-            StopClipHopperBlocking();
+            // Stop plugins (and their background services) while the shell is still able
+            // to show notifications on the UI thread.
+            _pluginHost?.Dispose();
             _shell?.Dispose();
             _pluginUpdates?.Dispose();
             _hostUpdates?.Dispose();
-            _pluginHost?.Dispose();
         }
         catch (Exception ex)
         {
@@ -317,34 +294,4 @@ public partial class App : System.Windows.Application
         Dispatcher.BeginInvoke(new Action(() => ThemeManager.Apply(AppTheme.System)));
     }
 
-    private void StopClipHopperBlocking()
-    {
-        if (_clipHopper is null)
-        {
-            return;
-        }
-        try
-        {
-            _clipHopperCts?.Cancel();
-            // The service can also have been started from the settings page, so ask it
-            // rather than trusting our own flag; running StopAsync synchronously here
-            // would block the UI thread for its outbound-loop wait.
-            if (_clipHopperStarted || _clipHopper.IsRunning)
-            {
-                Task.Run(_clipHopper.StopAsync).Wait(4000);
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Error("ClipHopper 停止异常", ex);
-        }
-        finally
-        {
-            _clipHopperCts?.Dispose();
-            _clipHopperCts = null;
-            _clipHopperStarted = false;
-            _clipHopper.Dispose();
-            _clipHopper = null;
-        }
-    }
 }

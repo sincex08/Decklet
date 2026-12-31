@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Both the Bluetooth RFCOMM transport and the clipboard image code use WinRT APIs. -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Decklet.Plugins.Cliphopper</RootNamespace>
+    <AssemblyName>Decklet.Plugins.Cliphopper</AssemblyName>
+    <Description>蓝牙剪贴板：在两台 Windows 设备间通过蓝牙同步文本、图片与文件</Description>
+
+    <!-- plugin.json is the single source of truth for the version. -->
+    <PluginManifestJson>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\plugin.json'))</PluginManifestJson>
+    <PluginManifestVersion>$([System.Text.RegularExpressions.Regex]::Match($(PluginManifestJson), '"version"\s*:\s*"([^"]+)"').Groups[1].Value)</PluginManifestVersion>
+    <Version>$(PluginManifestVersion)</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Decklet.Contracts\Decklet.Contracts.csproj" />
+    <ProjectReference Include="..\..\Decklet.Contracts.Wpf\Decklet.Contracts.Wpf.csproj" />
+    <ProjectReference Include="..\..\Decklet.Services.Cliphopper\Decklet.Services.Cliphopper.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="plugin.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

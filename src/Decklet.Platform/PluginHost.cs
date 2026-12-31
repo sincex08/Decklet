@@ -108,13 +108,36 @@ public sealed class PluginHost : IDisposable
     /// <summary>Cancelled when the host itself shuts down; handed to service StartAsync.</summary>
     private CancellationTokenSource? _hostStopping = new();
 
-    // Host version = Contracts assembly version
     /// <summary>
-    /// The running host's version (the Contracts assembly version, 1.0.0.0 for 1.0.0).
+    /// The running host's version. In the product this is the Decklet application's
+    /// version (the Contracts assembly may be shared with older consoles); in tests it
+    /// falls back to the Contracts assembly version.
     /// Compared against a plugin's <c>minHostVersion</c> and the update index.
     /// </summary>
     public static readonly Version HostVersion =
-        typeof(IDeckletPlugin).Assembly.GetName().Version ?? new Version(0, 0, 0);
+        ResolveHostVersion();
+
+    private static Version ResolveHostVersion()
+    {
+        var entry = Assembly.GetEntryAssembly();
+        var name = entry?.GetName().Name;
+        if (string.Equals(name, "Decklet", StringComparison.OrdinalIgnoreCase) &&
+            entry!.GetName().Version is { } appVersion)
+        {
+            return appVersion;
+        }
+        return typeof(IDeckletPlugin).Assembly.GetName().Version ?? new Version(0, 0, 0);
+    }
+
+    /// <summary>
+    /// Set by the App to hand plugins host services bound to their own id (clickable
+    /// notifications that open the right settings window, the real data directory).
+    /// Unset in tests, which fall back to the platform's modal services.
+    /// </summary>
+    public Func<string, IDeckletLogger, IHostServices>? HostServicesFactory { get; set; }
+
+    internal IHostServices CreateHostServices(string pluginId, IDeckletLogger logger)
+        => HostServicesFactory?.Invoke(pluginId, logger) ?? new HostServices(logger);
 
     public PluginHost(string pluginsRootDir)
     {
@@ -442,6 +465,16 @@ public sealed class PluginHost : IDisposable
                             Log.Info($"Seeded plugin '{name}' from {dir} → {target}");
                             records[name] = ComputeDirectoryHash(dir);
                             recordsChanged = true;
+                            // A newly introduced seed marked default-enabled joins enabled.json
+                            // the first time it is installed — including on an existing
+                            // installation whose enabled.json predates this plugin. Later
+                            // restarts see the installed folder and never re-enable it, so a
+                            // user who switches it off keeps it off.
+                            if (GetDefaultEnabledSeedId(dir) is { } defaultId &&
+                                File.Exists(Path.Combine(_pluginsRootDir, EnabledFileName)))
+                            {
+                                EnableOnInstall(defaultId);
+                            }
                             continue;
                         }
 
@@ -542,11 +575,22 @@ public sealed class PluginHost : IDisposable
             var enabledPath = Path.Combine(_pluginsRootDir, EnabledFileName);
             if (!File.Exists(enabledPath))
             {
-                WriteEnabledIdsAtomic(new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                var initialEnabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 {
                     "decklet.viewip",
-                });
-                Log.Info($"Created {EnabledFileName} with the preinstalled plugin 'decklet.viewip'.");
+                };
+                foreach (var seedDir in GetSeedDirectories())
+                {
+                    if (!Directory.Exists(seedDir))
+                        continue;
+                    foreach (var dir in Directory.GetDirectories(seedDir))
+                    {
+                        if (GetDefaultEnabledSeedId(dir) is { } defaultId)
+                            initialEnabled.Add(defaultId);
+                    }
+                }
+                WriteEnabledIdsAtomic(initialEnabled);
+                Log.Info($"Created {EnabledFileName} with the preinstalled plugins: {string.Join(", ", initialEnabled.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))}.");
             }
 
             File.WriteAllText(marker, DateTime.UtcNow.ToString("O"));
@@ -554,6 +598,30 @@ public sealed class PluginHost : IDisposable
         catch (Exception ex)
         {
             Log.Warn($"Seeding preinstalled plugins failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Id of a seed plugin whose manifest opts into enabled-by-default, or null when the
+    /// seed is not marked so or its manifest cannot be read (seeding will report the
+    /// malformed manifest itself when discovery tries to load it).
+    /// </summary>
+    private static string? GetDefaultEnabledSeedId(string seedDir)
+    {
+        try
+        {
+            var manifestPath = Path.Combine(seedDir, "plugin.json");
+            if (!File.Exists(manifestPath))
+                return null;
+            var manifest = JsonSerializer.Deserialize<PluginManifest>(
+                File.ReadAllText(manifestPath), PluginManifest.JsonOptions);
+            return manifest is { DefaultEnabled: true } && !string.IsNullOrWhiteSpace(manifest.Id)
+                ? manifest.Id.Trim()
+                : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 

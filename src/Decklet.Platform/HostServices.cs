@@ -10,7 +10,7 @@ namespace Decklet.Platform;
 /// to plugins. Clipboard and dialogs use WinForms (already referenced by the
 /// csproj); path resolution uses <see cref="DataPaths"/> from Core.
 /// </summary>
-internal sealed class HostServices : IHostServices
+internal sealed class HostServices : IHostServices, IPluginHostEnvironment
 {
     private readonly IDeckletLogger _logger;
 
@@ -20,6 +20,10 @@ internal sealed class HostServices : IHostServices
     }
 
     public IDeckletLogger Logger => _logger;
+
+    public string DataDirectory => DataPaths.Resolve();
+
+    public Version HostVersion => PluginHost.HostVersion;
 
     // ── Clipboard ───────────────────────────────────────────────────────────
 

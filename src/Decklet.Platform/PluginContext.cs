@@ -22,7 +22,7 @@ internal sealed class PluginContext : IPluginContext
         _host      = host;
         _providers = providers;
         _logger    = new PluginLogger(meta.Id);
-        _services  = new HostServices(_logger);
+        _services  = host.CreateHostServices(meta.Id, _logger);
     }
 
     public IDeckletLogger Logger  => _logger;

@@ -17,7 +17,6 @@ using Decklet.Contracts;
 using Decklet.Contracts.Wpf;
 using Decklet.Core;
 using Decklet.Platform;
-using Decklet.Services.Cliphopper;
 using Microsoft.Win32;
 
 using Button = System.Windows.Controls.Button;
@@ -87,7 +86,6 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
 
     protected override void OnClosed(EventArgs e)
     {
-        _clipHopperTimer?.Stop(); // 防止窗口关闭后轮询继续触发
         // The theme is applied live while browsing the combo box. Cancel reverts it
         // explicitly, but ✕ / Alt+F4 used to leave the unsaved theme running until
         // the next launch snapped it back — revert whenever nothing was saved.
@@ -432,7 +430,6 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         }
 
         RefreshPlugins();
-        InitializeClipHopperUi();
         RefreshHostUpdateUi();
 
         _suppressEvents = false;
@@ -451,28 +448,16 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     {
         // Checked fires while XAML is still being parsed (NavGeneral has
         // IsChecked="True"), so the panel fields may not be assigned yet.
-        if (GeneralPanel is null || PluginsPanel is null || CliphopperPanel is null)
+        if (GeneralPanel is null || PluginsPanel is null)
             return;
 
         GeneralPanel.Visibility = tag == "General" ? Visibility.Visible : Visibility.Collapsed;
         PluginsPanel.Visibility = tag == "Plugins" ? Visibility.Visible : Visibility.Collapsed;
-        CliphopperPanel.Visibility = tag == "Cliphopper" ? Visibility.Visible : Visibility.Collapsed;
 
         if (tag == "Plugins")
         {
             RefreshPlugins();
             _ = CheckPluginsSilentlyIfStaleAsync();
-        }
-
-        // 蓝牙剪贴板页打开时才轮询状态，关闭页面即停。
-        if (tag == "Cliphopper")
-        {
-            RefreshClipHopperStatus();
-            _clipHopperTimer?.Start();
-        }
-        else
-        {
-            _clipHopperTimer?.Stop();
         }
     }
 
@@ -502,7 +487,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
     // ── Window chrome ─────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Switches to a named panel from code ("General" / "Plugins" / "Cliphopper").
+    /// Switches to a named panel from code ("General" / "Plugins").
     /// Checking the nav radio raises Checked → ShowPanel; the direct call covers the
     /// case where the radio is already checked.
     /// </summary>
@@ -511,7 +496,6 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         var nav = tag switch
         {
             "Plugins" => NavPlugins,
-            "Cliphopper" => NavCliphopper,
             _ => NavGeneral,
         };
         nav.IsChecked = true;
@@ -792,6 +776,11 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         var vm = PluginItems.FirstOrDefault(p => p.Id == pluginId);
         if (vm is not null) vm.IsEnabled = enable;
 
+        // Rebuild the preview slots in place so actions from a just-disabled plugin
+        // disappear immediately, without rebuilding the plugin cards (which flashed).
+        if (result.Success)
+            _previewCard?.Refresh();
+
         if (!result.Success)
         {
             Controls.ThemedMessageBox.Inform(this, "操作失败", result.Message, error: true);
@@ -841,7 +830,7 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         e.Handled = true;
     }
 
-    private void OpenPluginSettings(string pluginId)
+    public void OpenPluginSettings(string pluginId)
     {
         if (!_panelService.TryGetPluginInstance(pluginId, out var plugin))
         {
@@ -852,7 +841,8 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         var name = LoadedPluginName(pluginId);
         try
         {
-            var window = new PluginSettingsWindow(name, plugin, _panelService.HostServices);
+            var hostServices = _panelService.CreatePluginHostServices(pluginId, _panelService.HostServices.Logger);
+            var window = new PluginSettingsWindow(name, plugin, hostServices);
             window.Owner = this;
             window.ShowDialog();
 
@@ -1334,19 +1324,6 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
         {
             // Validate everything BEFORE touching disk/config so a rejected value does
             // not leave the app half-applied (hotkey changed but dialog still open).
-            var maxMb = 0;
-            var clipHopper = ClipHopper;
-            if (clipHopper is not null
-                && (!int.TryParse(ClipHopperMaxSizeBox.Text?.Trim(), out maxMb) || maxMb < 1 || maxMb > 2048))
-            {
-                // The field lives on the ClipHopper page; take the user there instead of
-                // showing a modal about a box they may not even have on screen.
-                NavigateTo("Cliphopper");
-                ClipHopperMaxSizeBox.Focus();
-                ClipHopperMaxSizeBox.SelectAll();
-                Controls.ThemedMessageBox.Inform(this, "蓝牙剪贴板", "单文件上限需为 1–2048 的整数（MB）。", error: true);
-                return false;
-            }
 
             // Register a changed hotkey BEFORE persisting it: if another program owns
             // the combination, the old hotkey stays active, the window stays open and
@@ -1382,26 +1359,6 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             _panelService.Reload();
             _panelService.NotifyHotkeyChanged(_settings.Hotkey);
 
-            // 蓝牙剪贴板：服务自带持久化（cliphopper.json）与启停/传输热更新。
-            if (clipHopper is not null)
-            {
-                var s = clipHopper.Settings;
-                var updated = s with
-                {
-                    Enabled = ClipHopperToggle.IsChecked == true,
-                    Sync = s.Sync with
-                    {
-                        AutoSync = ClipHopperAutoSyncToggle.IsChecked == true,
-                        SyncImages = ClipHopperSyncImagesToggle.IsChecked == true,
-                    },
-                    Files = s.Files with
-                    {
-                        ReceiveDir = ClipHopperDirBox.Text?.Trim() ?? string.Empty,
-                        MaxFileSize = maxMb * 1024L * 1024L,
-                    },
-                };
-                await clipHopper.ApplySettingsAsync(updated);
-            }
 
             Log.Info("Settings saved.");
             _saved = true;
@@ -1413,216 +1370,6 @@ public sealed partial class SettingsWindow : Window, INotifyPropertyChanged
             Controls.ThemedMessageBox.Inform(this, "保存失败", ex.Message, error: true);
             return false;
         }
-    }
-
-    // ── 蓝牙剪贴板 page ───────────────────────────────────────────────────────
-
-    private System.Windows.Threading.DispatcherTimer? _clipHopperTimer;
-
-    /// <summary>已信任设备行（XAML 绑定源）。</summary>
-    public sealed record ClipHopperPeerRow(string Name, string Id);
-
-    private ObservableCollection<ClipHopperPeerRow> ClipHopperPeers { get; } = new();
-
-    private ClipHopperService? ClipHopper => _panelService.ClipHopper;
-
-    private void InitializeClipHopperUi()
-    {
-        var service = ClipHopper;
-        ClipHopperPeersList.ItemsSource = ClipHopperPeers;
-
-        if (service is null)
-        {
-            ClipHopperToggle.IsEnabled = false;
-            ClipHopperAutoSyncToggle.IsEnabled = false;
-            ClipHopperSyncImagesToggle.IsEnabled = false;
-            ClipHopperDirBox.IsEnabled = false;
-            ClipHopperMaxSizeBox.IsEnabled = false;
-            ClipHopperStatusText.Text = "服务未加载";
-            return;
-        }
-
-        var s = service.Settings;
-        _suppressEvents = true;
-        ClipHopperToggle.IsChecked = s.Enabled;
-        ClipHopperAutoSyncToggle.IsChecked = s.Sync.AutoSync;
-        ClipHopperSyncImagesToggle.IsChecked = s.Sync.SyncImages;
-        ClipHopperDirBox.Text = s.Files.ReceiveDir;
-        ClipHopperMaxSizeBox.Text =
-            Math.Max(1, (int)Math.Ceiling(s.Files.MaxFileSize / 1024.0 / 1024.0)).ToString();
-        _suppressEvents = false;
-
-        _clipHopperTimer = new System.Windows.Threading.DispatcherTimer
-        {
-            Interval = TimeSpan.FromSeconds(1),
-        };
-        _clipHopperTimer.Tick += (_, _) => RefreshClipHopperStatus();
-
-        RefreshClipHopperStatus();
-    }
-
-    private void RefreshClipHopperStatus()
-    {
-        var service = ClipHopper;
-        if (service is null)
-        {
-            return;
-        }
-
-        var status = service.GetStatus();
-
-        ClipHopperStatusText.Text = status.State switch
-        {
-            ClipHopperState.Disabled => "已停用",
-            ClipHopperState.Starting => "启动中…",
-            ClipHopperState.Listening => "正在等待设备连接",
-            ClipHopperState.PairingPending => "等待配对确认",
-            ClipHopperState.Connected => status.IsIncoming ? "已连接（入站）" : "已连接（出站）",
-            ClipHopperState.Failed => "连接失败",
-            _ => status.State.ToString(),
-        };
-        ClipHopperStateDot.Fill =
-            (TryFindResource(status.State is ClipHopperState.Failed
-                ? "DangerBrush"
-                : status.State is ClipHopperState.Disabled
-                    ? "TextTertiaryBrush"
-                    : "AccentBrush") as System.Windows.Media.Brush)
-            ?? System.Windows.Media.Brushes.Gray;
-
-        ClipHopperPeerText.Text = string.IsNullOrWhiteSpace(status.PeerName) ? "—" : status.PeerName;
-        ClipHopperRateText.Text = status.ThroughputKbps > 0.05
-            ? $"{status.ThroughputKbps:0.#} KB/s"
-            : "—";
-        ClipHopperQueueText.Text = $"{status.PendingFiles} 个文件";
-        ClipHopperLocalIdText.Text = status.LocalDeviceId;
-
-        if (string.IsNullOrEmpty(status.LastError))
-        {
-            ClipHopperLastErrorText.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            ClipHopperLastErrorText.Text = status.LastError;
-            ClipHopperLastErrorText.Visibility = Visibility.Visible;
-        }
-
-        // 配对请求（最多展示一条，多条时提示数量）
-        var pending = service.GetPendingPairings();
-        if (pending.Count > 0)
-        {
-            var p = pending[0];
-            ClipHopperPairingDeviceText.Text = pending.Count > 1
-                ? $"{p.DeviceName} 等 {pending.Count} 台设备请求连接"
-                : $"{p.DeviceName} 请求连接";
-            ClipHopperPairingCodeText.Text = p.ConfirmCode;
-            ClipHopperTrustButton.Tag = p.RequestId.ToString();
-            ClipHopperRejectButton.Tag = p.RequestId.ToString();
-            ClipHopperPairingCard.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            ClipHopperPairingCard.Visibility = Visibility.Collapsed;
-        }
-
-        // 已信任设备
-        var peers = service.Settings.TrustedPeers;
-        // Runs every second: only rebuild the list when its contents actually changed,
-        // otherwise the ItemsControl re-selects and flickers under the mouse.
-        var signature = string.Join("\n", peers.Select(p => $"{p.DeviceId}\u0001{p.DeviceName}"));
-        if (signature != _clipHopperPeersSignature)
-        {
-            _clipHopperPeersSignature = signature;
-            ClipHopperPeers.Clear();
-            foreach (var peer in peers)
-            {
-                ClipHopperPeers.Add(new ClipHopperPeerRow(peer.DeviceName, peer.DeviceId));
-            }
-        }
-
-        ClipHopperNoPeersText.Visibility = peers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private string? _clipHopperPeersSignature;
-
-    private void OnClipHopperRefreshClick(object sender, RoutedEventArgs e)
-        => RefreshClipHopperStatus();
-
-    private void OnClipHopperBrowseDirClick(object sender, RoutedEventArgs e)
-    {
-        var dialog = new OpenFolderDialog
-        {
-            Title = "选择蓝牙接收目录",
-        };
-        if (dialog.ShowDialog(this) == true)
-        {
-            ClipHopperDirBox.Text = dialog.FolderName;
-        }
-    }
-
-    private void OnClipHopperOpenDirClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            var dir = ClipHopper?.ResolvedReceiveDir
-                ?? throw new InvalidOperationException("蓝牙剪贴板服务未加载。");
-            System.IO.Directory.CreateDirectory(dir);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = dir,
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception ex)
-        {
-            StatusText = $"打开接收目录失败：{ex.Message}";
-        }
-    }
-
-    private void OnClipHopperTrustClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: string id } || !Guid.TryParse(id, out var requestId))
-        {
-            return;
-        }
-        ClipHopper?.TrustPairing(requestId, trust: true);
-        StatusText = "已信任该设备，正在建立连接…";
-        RefreshClipHopperStatus();
-    }
-
-    private void OnClipHopperRejectClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: string id } || !Guid.TryParse(id, out var requestId))
-        {
-            return;
-        }
-        ClipHopper?.TrustPairing(requestId, trust: false);
-        StatusText = "已拒绝该配对请求。";
-        RefreshClipHopperStatus();
-    }
-
-    private void OnClipHopperForgetClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: string deviceId })
-        {
-            return;
-        }
-
-        var deviceName = ClipHopperPeers.FirstOrDefault(p => p.Id == deviceId)?.Name ?? deviceId;
-        var confirm = Controls.ThemedMessageBox.Confirm(
-            this,
-            "忘记设备",
-            $"忘记设备「{deviceName}」后，需要重新配对才能继续同步。要继续吗？",
-            confirmText: "忘记",
-            cancelText: "取消",
-            danger: true);
-        if (!confirm)
-        {
-            return;
-        }
-
-        ClipHopper?.ForgetPeer(deviceId);
-        StatusText = "已忘记该设备。";
-        RefreshClipHopperStatus();
     }
 }
 

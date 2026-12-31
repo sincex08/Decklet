@@ -1,0 +1,11 @@
+{
+  "id": "decklet.cliphopper",
+  "name": "蓝牙剪贴板",
+  "version": "1.0.0",
+  "author": "Decklet",
+  "description": "在两台 Windows 设备间通过蓝牙同步剪贴板文本、图片与文件，支持设备配对与自动重连。",
+  "minHostVersion": "1.0.3",
+  "defaultEnabled": true,
+  "permissions": ["clipboard.read", "clipboard.write", "network.bluetooth", "files.read", "files.write"],
+  "entry": "Decklet.Plugins.Cliphopper.dll"
+}

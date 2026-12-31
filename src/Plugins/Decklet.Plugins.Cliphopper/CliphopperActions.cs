@@ -1,22 +1,20 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Threading.Tasks;
 using Decklet.Contracts;
+using Decklet.Services.Cliphopper;
 
-namespace Decklet.App.ClipHopper;
+namespace Decklet.Plugins.Cliphopper;
 
 /// <summary>
-/// 面板按钮「蓝牙发送文件」：弹多选文件对话框，把选中的文件加入
-/// <see cref="global::Decklet.Services.Cliphopper.ClipHopperService"/> 的发送队列。
+/// 面板按钮「蓝牙发送文件」：弹多选文件对话框，把选中的文件加入发送队列。
 /// </summary>
 public sealed class SendFilesAction : IActionProvider
 {
-    private readonly global::Decklet.Services.Cliphopper.ClipHopperService _service;
+    private readonly ClipHopperService _service;
 
-    public SendFilesAction(global::Decklet.Services.Cliphopper.ClipHopperService service)
-        => _service = service;
+    public SendFilesAction(ClipHopperService service) => _service = service;
 
     public ActionDescriptor Descriptor { get; } = new()
     {
@@ -60,10 +58,9 @@ public sealed class SendFilesAction : IActionProvider
 /// <summary>面板按钮「打开接收夹」：在资源管理器中打开蓝牙接收目录。</summary>
 public sealed class OpenReceiveFolderAction : IActionProvider
 {
-    private readonly global::Decklet.Services.Cliphopper.ClipHopperService _service;
+    private readonly ClipHopperService _service;
 
-    public OpenReceiveFolderAction(global::Decklet.Services.Cliphopper.ClipHopperService service)
-        => _service = service;
+    public OpenReceiveFolderAction(ClipHopperService service) => _service = service;
 
     public ActionDescriptor Descriptor { get; } = new()
     {

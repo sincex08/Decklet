@@ -33,13 +33,13 @@ public sealed class PluginHostSeedTests : IDisposable
     private string InstalledDir => Path.Combine(_pluginsDir, PluginId);
 
     /// <summary>(Re)stages the seed copy of the test plugin with the given version and payload.</summary>
-    private void StageSeed(string version, string payload)
+    private void StageSeed(string version, string payload, bool defaultEnabled = false)
     {
         if (Directory.Exists(_seedDir))
             Directory.Delete(_seedDir, recursive: true);
 
         Directory.CreateDirectory(_seedDir);
-        File.WriteAllText(Path.Combine(_seedDir, "plugin.json"), BuildManifestJson(version), Encoding.UTF8);
+        File.WriteAllText(Path.Combine(_seedDir, "plugin.json"), BuildManifestJson(version, defaultEnabled), Encoding.UTF8);
         File.WriteAllText(Path.Combine(_seedDir, "payload.txt"), payload, Encoding.UTF8);
     }
 
@@ -51,14 +51,28 @@ public sealed class PluginHostSeedTests : IDisposable
         File.WriteAllText(Path.Combine(InstalledDir, "payload.txt"), payload, Encoding.UTF8);
     }
 
-    private static string BuildManifestJson(string version) => $$"""
+    private static string BuildManifestJson(string version, bool defaultEnabled = false)
+    {
+        var optIn = defaultEnabled ? ",\n  \"defaultEnabled\": true" : string.Empty;
+        return $$"""
         {
           "id": "{{PluginId}}",
           "name": "Test plugin",
           "version": "{{version}}",
           "minHostVersion": "1.0.0"
+          {{optIn}}
         }
         """;
+    }
+
+    private HashSet<string> ReadEnabledIds()
+    {
+        var path = Path.Combine(_pluginsDir, "enabled.json");
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+        return doc.RootElement.GetProperty("enabled").EnumerateArray()
+            .Select(e => e.GetString()!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
 
     private string InstalledPayload() => File.ReadAllText(Path.Combine(InstalledDir, "payload.txt"));
 
@@ -157,6 +171,58 @@ public sealed class PluginHostSeedTests : IDisposable
         Assert.True(File.Exists(Path.Combine(InstalledDir, "plugin.json")));
         Assert.Equal("v1", InstalledPayload());
         Assert.Equal(PluginHost.ComputeDirectoryHash(_seedDir), RecordedHash());
+        Assert.DoesNotContain(PluginId, ReadEnabledIds());
+    }
+
+    // ── defaultEnabled seeds ────────────────────────────────────────────────
+
+    [Fact]
+    public void Seed_DefaultEnabled_OnFreshInstall_JoinsEnabledJson()
+    {
+        StageSeed("1.0.0", "v1", defaultEnabled: true);
+        using var host = CreateHost();
+
+        Seed(host);
+
+        var enabled = ReadEnabledIds();
+        Assert.Contains(PluginId, enabled);
+        Assert.Contains("decklet.viewip", enabled);
+    }
+
+    [Fact]
+    public void Seed_DefaultEnabled_NewOnExistingInstall_IsEnabled()
+    {
+        // An existing installation whose enabled.json predates this plugin.
+        File.WriteAllText(
+            Path.Combine(_pluginsDir, "enabled.json"),
+            """{"enabled":["decklet.viewip"]}""",
+            Encoding.UTF8);
+        StageSeed("1.0.0", "v1", defaultEnabled: true);
+        using var host = CreateHost();
+
+        Seed(host);
+
+        Assert.True(File.Exists(Path.Combine(InstalledDir, "plugin.json")));
+        Assert.Contains(PluginId, ReadEnabledIds());
+    }
+
+    [Fact]
+    public void Seed_DefaultEnabled_UserWhoSwitchedItOff_StaysOff()
+    {
+        StageSeed("1.0.0", "v1", defaultEnabled: true);
+        using var host = CreateHost();
+        Seed(host);
+        Assert.Contains(PluginId, ReadEnabledIds());
+
+        // The user switches it off through the settings page; the installed folder stays.
+        File.WriteAllText(
+            Path.Combine(_pluginsDir, "enabled.json"),
+            """{"enabled":["decklet.viewip"]}""",
+            Encoding.UTF8);
+
+        Seed(host);
+
+        Assert.DoesNotContain(PluginId, ReadEnabledIds());
     }
 
     [Fact]

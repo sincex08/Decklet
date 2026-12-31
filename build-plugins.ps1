@@ -21,7 +21,20 @@ $distRoot = Join-Path $repoRoot 'plugins-dist'
 
 $plugins = @(
     @{ Id = 'decklet.viewip';    Project = 'Decklet.Plugins.ViewIp' },
-    @{ Id = 'decklet.runcmd';    Project = 'Decklet.Plugins.RunCmd' }
+    @{ Id = 'decklet.runcmd';    Project = 'Decklet.Plugins.RunCmd' },
+    @{
+        Id = 'decklet.cliphopper'; Project = 'Decklet.Plugins.Cliphopper'
+        # WinRT Bluetooth needs a Windows-SDK-pinned TFM, and this plugin ships its
+        # service and WinRT projections as private dependencies. deps.json must sit next
+        # to the entry assembly for AssemblyDependencyResolver to locate them.
+        TargetFramework = 'net10.0-windows10.0.19041.0'
+        RuntimeFiles = @(
+            'Decklet.Services.Cliphopper.dll',
+            'Microsoft.Windows.SDK.NET.dll',
+            'WinRT.Runtime.dll',
+            'Decklet.Plugins.Cliphopper.deps.json'
+        )
+    }
 )
 
 function Read-PluginManifest([string]$path) {
@@ -58,12 +71,18 @@ foreach ($plugin in $plugins) {
     dotnet build $csproj -c Release
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $projectName" }
 
-    $outDir = Join-Path $pluginsRoot "$projectName\bin\Release\net10.0-windows"
+    $tfm = if ($plugin.ContainsKey('TargetFramework')) { [string]$plugin['TargetFramework'] } else { 'net10.0-windows' }
+    $outDir = Join-Path $pluginsRoot "$projectName\bin\Release\$tfm"
     $pluginDll = Join-Path $outDir "$projectName.dll"
     $contractsDll = Join-Path $outDir 'Decklet.Contracts.dll'
     $contractsWpfDll = Join-Path $outDir 'Decklet.Contracts.Wpf.dll'
 
-    foreach ($file in @($pluginDll, $contractsDll, $contractsWpfDll, $manifest)) {
+    $runtimeFiles = if ($plugin.ContainsKey('RuntimeFiles')) { @($plugin.RuntimeFiles) } else { @() }
+    $payloadFiles = @($pluginDll, $contractsDll, $contractsWpfDll)
+    foreach ($name in $runtimeFiles) {
+        $payloadFiles += (Join-Path $outDir $name)
+    }
+    foreach ($file in @($payloadFiles + @($manifest))) {
         if (-not (Test-Path $file)) { throw "Expected output not found: $file" }
     }
 
@@ -71,9 +90,7 @@ foreach ($plugin in $plugins) {
     $stageDir = Join-Path $seedRoot $id
     if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
     New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
-    Copy-Item $pluginDll -Destination $stageDir
-    Copy-Item $contractsDll -Destination $stageDir
-    Copy-Item $contractsWpfDll -Destination $stageDir
+    foreach ($file in $payloadFiles) { Copy-Item $file -Destination $stageDir }
     Copy-Item $manifest -Destination $stageDir
 
     # The DLL's file version must be the manifest version (csproj reads plugin.json), so a

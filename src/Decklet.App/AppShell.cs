@@ -129,7 +129,7 @@ internal sealed class AppShell : IDisposable
         _panelService.HotkeyValidator = text => TryRegisterHotkey(text, report: false);
 
         // Route plugin notifications to the tray balloon (non-modal) instead of a dialog.
-        _panelService.BalloonNotifier = (title, message) => ShowBalloonTip(title, message);
+        _panelService.BalloonNotifier = (title, message, onClick) => ShowBalloonTip(title, message, onClick);
 
         Log.Info($"AppShell: initialized, window=0x{(long)_hwnd:X}");
 

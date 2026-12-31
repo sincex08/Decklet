@@ -18,6 +18,13 @@ internal sealed class PluginManifest
     public string[]? Permissions { get; set; }
 
     /// <summary>
+    /// When true, a seed copy installed for the first time is added to enabled.json.
+    /// Existing enabled.json is extended, so upgrading an installed Decklet ships the
+    /// feature enabled without overriding a user's later decision to disable it.
+    /// </summary>
+    public bool DefaultEnabled { get; set; }
+
+    /// <summary>
     /// File name of the plugin assembly (e.g. <c>"Decklet.Plugins.Core.dll"</c>).
     /// Optional — when omitted the host guesses, preferring a dll whose name is not a
     /// well-known host assembly.

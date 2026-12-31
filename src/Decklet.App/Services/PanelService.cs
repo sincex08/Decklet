@@ -30,13 +30,6 @@ public sealed class PanelService
     /// <summary>Raised when the user changes the hotkey in settings so AppShell can re-register.</summary>
     public event EventHandler<string>? HotkeyChanged;
 
-    /// <summary>内置蓝牙剪贴板服务（非插件）；设置页经此访问同一实例。</summary>
-    public global::Decklet.Services.Cliphopper.ClipHopperService? ClipHopper { get; private set; }
-
-    /// <summary>由 App 在启动时注入蓝牙剪贴板服务实例（可空：测试/无蓝牙环境）。</summary>
-    public void AttachClipHopperService(global::Decklet.Services.Cliphopper.ClipHopperService service)
-        => ClipHopper = service;
-
     /// <summary>插件更新协调器（检查 / 安装 / 缓存上次结果）；设置页经此访问。由 App 注入，可空。</summary>
     public PluginUpdateCoordinator? PluginUpdates { get; private set; }
 
@@ -53,10 +46,44 @@ public sealed class PanelService
 
     /// <summary>
     /// Set by AppShell to route <see cref="IHostServices.ShowNotificationAsync"/> to the
-    /// tray balloon instead of a modal dialog. Signature: (title, message). Must be
-    /// invoked on the UI thread.
+    /// tray balloon instead of a modal dialog. Signature: (title, message, onClick).
+    /// Must be invoked on the UI thread.
     /// </summary>
-    public Action<string, string>? BalloonNotifier { get; set; }
+    public Action<string, string, Action?>? BalloonNotifier
+    {
+        get => _balloonNotifier;
+        set
+        {
+            _balloonNotifier = value;
+            if (value is not null)
+                FlushPendingNotifications(value);
+        }
+    }
+
+    private Action<string, string, Action?>? _balloonNotifier;
+    private readonly List<(string Title, string Message, Action? OnClick)> _pendingNotifications = new();
+
+    /// <summary>
+    /// Background services start while plugins load, before the tray shell exists. Keep
+    /// their early notifications (e.g. a Bluetooth start failure) until AppShell installs
+    /// the balloon notifier so they surface as a balloon rather than a modal dialog.
+    /// Runs on the UI thread.
+    /// </summary>
+    private void FlushPendingNotifications(Action<string, string, Action?> notifier)
+    {
+        if (_pendingNotifications.Count == 0)
+            return;
+        var pending = _pendingNotifications.ToArray();
+        _pendingNotifications.Clear();
+        foreach (var (title, message, onClick) in pending)
+            InvokeNotifier(notifier, title, message, onClick);
+    }
+
+    /// <summary>Raised when the user clicks a notification belonging to a plugin.</summary>
+    public event EventHandler<string>? PluginSettingsRequested;
+
+    internal void RequestPluginSettings(string pluginId)
+        => PluginSettingsRequested?.Invoke(this, pluginId);
 
     public PanelService(ConfigStore configStore, PluginHost pluginHost)
     {
@@ -64,6 +91,13 @@ public sealed class PanelService
         _pluginHost = pluginHost;
         _hostServices = new AppHostServices(this);
     }
+
+    /// <summary>
+    /// Host services for one plugin: logs under the plugin's scope, exposes the real data
+    /// directory, and makes notification clicks open that plugin's settings window.
+    /// </summary>
+    public IHostServices CreatePluginHostServices(string pluginId, IDeckletLogger? logger = null)
+        => new AppHostServices(this, pluginId, logger ?? new DeckletLoggerAdapter());
 
     /// <summary>Currently configured hotkey string (e.g. <c>"Ctrl+Shift+Space"</c>).</summary>
     public string CurrentHotkeyText => CurrentConfig.Hotkey;
@@ -435,18 +469,19 @@ public sealed class PanelService
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         if (dispatcher is null || dispatcher.CheckAccess())
         {
-            InvokeNotifier(notifier, title, message);
+            InvokeNotifier(notifier, title, message, null);
             return;
         }
 
-        dispatcher.BeginInvoke(new Action(() => InvokeNotifier(notifier, title, message)));
+        dispatcher.BeginInvoke(new Action(() => InvokeNotifier(notifier, title, message, null)));
     }
 
-    private static void InvokeNotifier(Action<string, string> notifier, string title, string message)
+    private static void InvokeNotifier(
+        Action<string, string, Action?> notifier, string title, string message, Action? onClick)
     {
         try
         {
-            notifier(title, message);
+            notifier(title, message, onClick);
         }
         catch (Exception ex)
         {
@@ -492,14 +527,24 @@ public sealed class PanelService
     /// clipboard / prompt implementation (no WPF dependency so plugin calls are safe
     /// from any thread).
     /// </summary>
-    private sealed class AppHostServices : IHostServices
+    private sealed class AppHostServices : IHostServices, IPluginHostEnvironment
     {
         private readonly PanelService _owner;
+        private readonly string? _pluginId;
+        private readonly IDeckletLogger _logger;
 
-        public AppHostServices(PanelService owner) => _owner = owner;
+        public AppHostServices(PanelService owner, string? pluginId = null, IDeckletLogger? logger = null)
+        {
+            _owner = owner;
+            _pluginId = pluginId;
+            _logger = logger ?? new DeckletLoggerAdapter();
+        }
 
         public IDeckletLogger Logger => _logger;
-        private static readonly IDeckletLogger _logger = new DeckletLoggerAdapter();
+
+        public string DataDirectory => DataPaths.Resolve();
+
+        public Version HostVersion => PluginHost.HostVersion;
 
         public void SetClipboard(string text)
         {
@@ -542,25 +587,24 @@ public sealed class PanelService
                 return Task.CompletedTask;
             }
 
-            // Prefer the tray balloon (non-modal, theme-consistent); fall back to the
-            // themed card dialog when no tray icon is available (e.g. headless tests).
+            // Prefer the tray balloon (non-modal, theme-consistent). Before AppShell has
+            // installed its notifier, queue for delivery once the tray is ready.
             return dispatcher.InvokeAsync(() =>
             {
                 var notifier = _owner.BalloonNotifier;
                 if (notifier is not null)
                 {
-                    try
-                    {
-                        notifier(title, message);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error("PanelService: balloon notification failed.", ex);
-                    }
+                    Action? onClick = _pluginId is null
+                        ? null
+                        : () => _owner.RequestPluginSettings(_pluginId);
+                    InvokeNotifier(notifier, title, message, onClick);
                     return;
                 }
 
-                Decklet.App.Controls.ThemedMessageBox.Inform(null, title, message);
+                Action? pendingClick = _pluginId is null
+                    ? null
+                    : () => _owner.RequestPluginSettings(_pluginId);
+                _owner._pendingNotifications.Add((title, message, pendingClick));
             }).Task;
         }
 
