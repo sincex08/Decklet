@@ -5,13 +5,16 @@
     <!-- WinRT（本机蓝牙适配器检测等）需要显式 Windows SDK 版本。 -->
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
+    <!-- 安装器把更高主版本的 Desktop Runtime 也视为可用；这里必须同样允许跨主版本前滚。
+         .NET 默认只做 Minor 前滚（只接受 10.x），仅安装更高主版本时 apphost 会直接弹缺框架错误。 -->
+    <RollForward>Major</RollForward>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <RootNamespace>Decklet.App</RootNamespace>
     <AssemblyName>Decklet</AssemblyName>
     <!-- 版本号单一来源：安装器（installer\Decklet.iss）与发布脚本都从这里读取。 -->
-    <Version>1.0.3</Version>
+    <Version>1.0.4</Version>
     <Product>Decklet</Product>
     <Description>Lightweight, offline, plugin-based Windows action panel</Description>
     <UseWPF>true</UseWPF>

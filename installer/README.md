@@ -1,7 +1,7 @@
 # Decklet 安装包
 
 `Decklet.iss` 是 [Inno Setup](https://jrsoftware.org/isinfo.php) 脚本，由仓库根目录的 `build-installer.ps1` 调用。
-产物：`installer\out\Decklet-Setup-<版本>.exe`（约 7 MB，framework-dependent，不捆绑 .NET 运行时）。
+产物：`installer\out\Decklet-Setup-<版本>.exe`（约 11 MB，framework-dependent，不捆绑 .NET 运行时）。
 
 ## 构建
 
@@ -42,15 +42,17 @@ git tag -a plugins-v2 -m "插件更新";     git push origin plugins-v2
 | 安装目录 | 默认 `%LOCALAPPDATA%\Programs\Decklet`；每次都显示"选择安装目录"页可改到任意目录（如 `F:\T-Tools\Decklet`），升级时预填上次目录（改了就装到新目录，旧目录的文件先卸载）；也可用 `/DIR="x:\path"` 指定 |
 | 选项 | 桌面快捷方式（默认不勾）、开机自启（默认勾，写 `HKCU\...\Run\Decklet`） |
 | 快捷方式 | 开始菜单：Decklet、Decklet 设置（`--settings`） |
-| 依赖 | .NET 10 Desktop Runtime：已安装则跳过；缺失时向导内从微软官方（`aka.ms` 直链）下载并静默安装，需联网 |
+| 依赖 | .NET 10 Desktop Runtime 或更高的主版本（应用显式设置 `<RollForward>Major</RollForward>`）：已安装则跳过；缺失时向导内从微软官方（`aka.ms` 直链）下载并静默安装 .NET 10，需联网 |
 | 升级 | 同 AppId，默认沿用上次安装目录（目录页可改）；若上次取消"开机自启"，会清掉上次写入的 Run 值 |
 | 卸载 | 先向运行中的实例发 `Decklet.exe --exit` 等其退出，再删文件/注册表/快捷方式；`%APPDATA%\Decklet`（设置、日志、插件、蓝牙配置）保留 |
 
 ### 运行时检测顺序
 
-`DOTNET_ROOT` → 注册表 `HKLM\SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost\Path` → `C:\Program Files\dotnet` → `%LOCALAPPDATA%\Microsoft\dotnet`，
+`DOTNET_ROOT_X64` → `DOTNET_ROOT` → 注册表 `HKLM\SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedhost\Path` → `C:\Program Files\dotnet` → `%LOCALAPPDATA%\Microsoft\dotnet`，
 任一根目录下存在 `shared\Microsoft.WindowsDesktop.App\<主版本.次版本.补丁>\PresentationFramework.dll` 即视为已安装
 （共享框架目录里没有 `Microsoft.WindowsDesktop.App.dll`，不能用它判断）。
+检测接受主版本 `>= 10`，而 apphost 的前滚策略由 `Decklet.App.csproj` 的 `<RollForward>Major</RollForward>` 保证一致
+（.NET 默认的 `Minor` 不会跨主版本，会把只装了更高主版本运行时的机器误挡在启动弹窗前）；`build-installer.ps1` 会校验该属性。
 
 ### 静默安装 / 卸载
 

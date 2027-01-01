@@ -172,7 +172,8 @@ end;
 // 因此以文件系统为准：寻找 <dotnet 根>\shared\Microsoft.WindowsDesktop.App\<主.次.*>\PresentationFramework.dll。
 // 注意：共享框架目录里没有 Microsoft.WindowsDesktop.App.dll（只有 .version、deps.json 和各程序集），
 // 不能拿它当标记；PresentationFramework.dll 是 WPF 核心，缺了程序必然起不来。
-// dotnet 根目录按 apphost 的解析顺序尝试：DOTNET_ROOT → 注册表 host 路径 → Program Files → 用户级安装。
+// dotnet 根目录按 apphost 的解析顺序尝试：DOTNET_ROOT_X64 → DOTNET_ROOT → 注册表 host 路径 → Program Files → 用户级安装。
+// 主版本判定必须与 Decklet.App.csproj 的 <RollForward>Major</RollForward> 一致：更高主版本是可用的。
 
 function RuntimeExistsUnder(const DotnetRoot: String): Boolean;
 var
@@ -214,6 +215,12 @@ function IsRuntimeInstalled(): Boolean;
 var
   hostPath: String;
 begin
+  // x64 apphost 优先读取架构专属变量；部分 .NET 安装器或开发环境只设置它。
+  if RuntimeExistsUnder(GetEnv('DOTNET_ROOT_X64')) then
+  begin
+    Result := True;
+    Exit;
+  end;
   if RuntimeExistsUnder(GetEnv('DOTNET_ROOT')) then
   begin
     Result := True;

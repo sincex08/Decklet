@@ -21,14 +21,18 @@ $issFile = Join-Path $installerDir 'Decklet.iss'
 $appCsproj = Join-Path $repoRoot 'src\Decklet.App\Decklet.App.csproj'
 
 # -- Version: single source of truth is <Version> in Decklet.App.csproj -----------
-$propsJson = dotnet msbuild $appCsproj -getProperty:Version -getProperty:TargetFramework
+$propsJson = dotnet msbuild $appCsproj -getProperty:Version -getProperty:TargetFramework -getProperty:RollForward
 if ($LASTEXITCODE -ne 0) { throw "Could not read <Version> from $appCsproj" }
 $props = ($propsJson -join "`n") | ConvertFrom-Json
 $version = $props.Properties.Version
 $tfm = $props.Properties.TargetFramework
 $runtimeMajor = [regex]::Match($tfm, 'net(\d+)').Groups[1].Value
+$rollForward = $props.Properties.RollForward
 if ($version.Split('.').Count -lt 3) { throw "<Version> in Decklet.App.csproj must be a.b.c (got '$version'): Inno Setup requires three parts." }
-Write-Host "App version: $version   (runtime: Microsoft.WindowsDesktop.App $runtimeMajor.x)"
+if ($rollForward -notin @('Major', 'LatestMajor')) {
+    throw "Decklet.App.csproj must set <RollForward>Major</RollForward> (got '$rollForward'): setup accepts newer major runtimes, so the apphost must too."
+}
+Write-Host "App version: $version   (runtime: Microsoft.WindowsDesktop.App $runtimeMajor.x+, rollForward: $rollForward)"
 
 # -- Inno Setup compiler ----------------------------------------------------------
 if (-not $IsccPath) {
