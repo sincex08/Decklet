@@ -1,16 +1,18 @@
 ; Decklet 安装脚本（Inno Setup 6.5+）
 ;
 ; 由 build-installer.ps1 调用：
-;   ISCC.exe /DAppVersion=1.0.1 /DSourceDir=..\publish-framework-dependent Decklet.iss
+;   ISCC.exe /DAppVersion=1.0.4 /DSourceDir=..\publish-self-contained Decklet.iss
 ;
-; 目标机器只需 .NET 10 Desktop Runtime；缺失时安装向导在线下载并静默安装（需联网）。
+; 默认安装包自带 .NET 10 Desktop Runtime（self-contained），目标机器无需另装 .NET。
+; 可选：以 /DFrameworkDependent 编译 framework-dependent 的较小安装包；那种模式会检测
+; .NET 10 Desktop Runtime，缺失时在向导内下载并静默安装（需联网）。
 ; 安装模式 per-user（不需要管理员），安装到 %LOCALAPPDATA%\Programs\Decklet。
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\publish-framework-dependent"
+  #define SourceDir "..\publish-self-contained"
 #endif
 
 #define AppName "Decklet"
@@ -18,7 +20,8 @@
 #define AppExeName "Decklet.exe"
 ; 固定 AppId：升级安装时据此识别旧版本并先卸载。
 #define AppId "{{D7B4E1A2-3C5F-4B6E-9A8D-0E1F2A3B4C5D}"
-; .NET 主版本号（与 csproj 的 TargetFramework net10.0 对齐，改动时同步 build-installer.ps1）。
+; 以下 .NET 宏只在 FrameworkDependent 构建中使用，供其中的运行时检测/安装代码引用。
+; .NET 主版本号（与 csproj 的 TargetFramework net10.0 对齐）。
 ; 可用 ISCC 的 /DRuntimeMajor= /DRuntimeUrl= 覆盖，便于测试“缺运行时”分支。
 #ifndef RuntimeMajor
 #define RuntimeMajor 10
@@ -82,6 +85,7 @@ english.TaskAutoStart=Start Decklet automatically at login
 english.TaskLaunchAtLogin=Automatic startup
 chinesesimplified.RunDecklet=启动 Decklet
 english.RunDecklet=Start Decklet
+#ifdef FrameworkDependent
 chinesesimplified.RuntimeMissing=未检测到 .NET {#RuntimeMajor} Desktop Runtime。%n%nDecklet 需要它才能运行（约 60 MB，来自 Microsoft 官方）。%n%n是否现在下载并安装？
 english.RuntimeMissing=The .NET {#RuntimeMajor} Desktop Runtime was not detected.%n%nDecklet requires it to run (about 60 MB, from Microsoft).%n%nDownload and install it now?
 chinesesimplified.RuntimeDownloadFailed=下载 .NET Desktop Runtime 失败：%n%n%1%n%n请检查网络连接后重试，或手动从以下页面下载安装：%n%2
@@ -100,6 +104,7 @@ chinesesimplified.RuntimeDownloadAborted=.NET Desktop Runtime 下载未完成，
 english.RuntimeDownloadAborted=The .NET Desktop Runtime download did not complete; Decklet was not installed.%n%nCheck your network connection and run this setup again, or install the .NET Desktop Runtime manually first.
 chinesesimplified.RuntimeInstalling=正在安装 .NET Desktop Runtime，请稍候…
 english.RuntimeInstalling=Installing the .NET Desktop Runtime, please wait…
+#endif
 chinesesimplified.SettingsShortcut=Decklet 设置
 english.SettingsShortcut=Decklet Settings
 
@@ -147,6 +152,7 @@ const
   RuntimeInstallerName = 'windowsdesktop-runtime-win-x64.exe';
 
 var
+  // 仅在 FrameworkDependent 构建中使用；在默认构建中不引用这两个变量。
   RuntimeDownloadPage: TDownloadWizardPage;
   RuntimeInstalledBySetup: Boolean;
 
@@ -166,7 +172,8 @@ begin
   Result := IsUpdateInstall();
 end;
 
-// ── .NET Desktop Runtime 检测 ─────────────────────────────────────────────
+#ifdef FrameworkDependent
+// ── .NET Desktop Runtime 检测（仅 framework-dependent 构建）─────────────────
 //
 // 官方注册表只记录 host（sharedhost\Version），不区分 Console / ASP.NET / Desktop，
 // 因此以文件系统为准：寻找 <dotnet 根>\shared\Microsoft.WindowsDesktop.App\<主.次.*>\PresentationFramework.dll。
@@ -337,11 +344,14 @@ begin
     Result := FmtMessage(Msg('RuntimeInstallIncomplete'), [RuntimeManualUrl]);
   end;
 end;
+#endif
 
 procedure InitializeWizard;
 begin
+#ifdef FrameworkDependent
   RuntimeDownloadPage := CreateDownloadPage(Msg('RuntimeDownloadTitle'), Msg('RuntimeDownloadDesc'), nil);
   RuntimeDownloadPage.ShowBaseNameInsteadOfUrl := True;
+#endif
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -362,7 +372,7 @@ begin
   end;
 end;
 
-// 在“准备安装”页上说明将要做什么（有运行时则什么都不显示）。
+// 在“准备安装”页上说明将要做什么（自包含版无额外步骤；依赖运行时的构建会提示下载）。
 function UpdateReadyMemo(Space, NewLine, MemoFileInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 var
   S: String;
@@ -371,7 +381,9 @@ begin
   if MemoDirInfo <> '' then S := S + MemoDirInfo + NewLine + NewLine;
   if MemoGroupInfo <> '' then S := S + MemoGroupInfo + NewLine + NewLine;
   if MemoTasksInfo <> '' then S := S + MemoTasksInfo + NewLine + NewLine;
+#ifdef FrameworkDependent
   if not IsRuntimeInstalled() then
     S := S + Msg('RuntimeDownloadDesc') + NewLine;
+#endif
   Result := S;
 end;

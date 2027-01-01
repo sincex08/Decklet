@@ -1,12 +1,12 @@
-# Builds the Decklet plugins, stages them as seed plugins under the framework-dependent
+# Builds the Decklet plugins, stages them as seed plugins under the host's publish
 # publish folder, and packs plugins-dist\<id>-<version>.zip plus index.json — the update
 # feed PluginUpdateService downloads from the "plugins" GitHub release.
 # Safe to run before build-installer.ps1: missing publish dirs are created on demand.
 
 param(
     # Publish folder whose plugins\seed directory the plugins are staged into.
-    # build-installer.ps1 passes its framework-dependent output folder here.
-    [string]$PublishDir = (Join-Path $PSScriptRoot 'publish-framework-dependent'),
+    # build-installer.ps1 passes its publish output folder here.
+    [string]$PublishDir = (Join-Path $PSScriptRoot 'publish-self-contained'),
 
     # Base URL the zips will be downloadable from once uploaded; written into index.json
     # as <base>/<id>-<version>.zip. Must match the tag the publish step uploads to.

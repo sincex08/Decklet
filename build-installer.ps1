@@ -1,34 +1,37 @@
 # Builds the Decklet setup program (Decklet-Setup-<version>.exe):
-#   1. framework-dependent publish of Decklet.App (no runtime bundled -> small package)
+#   1. self-contained publish of Decklet.App (bundles .NET 10 Desktop Runtime, so the
+#      target machine does not need .NET installed; single-file payload is compressed)
 #   2. stage the seed plugins next to the exe
 #   3. compile installer\Decklet.iss with Inno Setup
 #
-# The setup program detects the .NET 10 Desktop Runtime on the target machine and downloads
-# and installs it only when missing (see installer\Decklet.iss [Code]).
+# -FrameworkDependent produces the smaller, runtime-dependent package instead; that package
+# detects the .NET 10 Desktop Runtime and can download/install it when missing.
 #
 # Requires Inno Setup 6.5+ (winget install JRSoftware.InnoSetup) with the unofficial
 # Languages\ChineseSimplified.isl in the Inno Setup folder (see installer\README.md).
 param(
     # Inno Setup compiler; auto-detected from the default per-user / per-machine locations.
     [string]$IsccPath = '',
-    [switch]$SkipPublish
+    [switch]$SkipPublish,
+    # Smaller package without the runtime; only use when the target machine is known to have .NET 10.
+    [switch]$FrameworkDependent
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
-$publishDir = Join-Path $repoRoot 'publish-framework-dependent'
+$flavor = if ($FrameworkDependent) { 'framework-dependent' } else { 'self-contained' }
+$publishDir = Join-Path $repoRoot "publish-$flavor"
 $installerDir = Join-Path $repoRoot 'installer'
 $issFile = Join-Path $installerDir 'Decklet.iss'
 $appCsproj = Join-Path $repoRoot 'src\Decklet.App\Decklet.App.csproj'
 
 # -- Version: single source of truth is <Version> in Decklet.App.csproj -----------
-$propsJson = dotnet msbuild $appCsproj -getProperty:Version -getProperty:TargetFramework
+$propsJson = dotnet msbuild $appCsproj -getProperty:Version
 if ($LASTEXITCODE -ne 0) { throw "Could not read <Version> from $appCsproj" }
-$props = ($propsJson -join "`n") | ConvertFrom-Json
-$version = $props.Properties.Version
-$tfm = $props.Properties.TargetFramework
-$runtimeMajor = [regex]::Match($tfm, 'net(\d+)').Groups[1].Value
+$versionText = ($propsJson -join "`n").Trim()
+# A single -getProperty prints the bare value; several properties produce a JSON object.
+$version = if ($versionText.StartsWith('{')) { ($versionText | ConvertFrom-Json).Properties.Version } else { $versionText }
 if ($version.Split('.').Count -lt 3) { throw "<Version> in Decklet.App.csproj must be a.b.c (got '$version'): Inno Setup requires three parts." }
-Write-Host "App version: $version   (runtime: Microsoft.WindowsDesktop.App $runtimeMajor.x)"
+Write-Host "App version: $version   (packaging: $flavor)"
 
 # -- Inno Setup compiler ----------------------------------------------------------
 if (-not $IsccPath) {
@@ -48,23 +51,30 @@ if (-not (Test-Path $isl)) {
 }
 Write-Host "Inno Setup: $IsccPath"
 
-# -- Step 1: framework-dependent publish ------------------------------------------
+# -- Step 1: publish ---------------------------------------------------------------
 if (-not $SkipPublish) {
     if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
 
     Write-Host ""
-    Write-Host "=== Publishing framework-dependent (win-x64) ==="
-    dotnet publish $appCsproj `
-        -c Release -r win-x64 `
-        --self-contained false `
-        /p:PublishSingleFile=true `
-        /p:DebugType=none /p:DebugSymbols=false `
-        -o $publishDir
+    Write-Host "=== Publishing $flavor (win-x64) ==="
+    $publishArgs = @(
+        $appCsproj,
+        '-c', 'Release',
+        '-r', 'win-x64',
+        '--self-contained', $(if ($FrameworkDependent) { 'false' } else { 'true' }),
+        '/p:PublishSingleFile=true',
+        '/p:DebugType=none',
+        '/p:DebugSymbols=false'
+    )
+    # Store managed assemblies compressed in the bundle: the self-contained exe drops from
+    # ~172 MB to ~75 MB (the installer still LZMA-compresses it). Skip for the small
+    # framework-dependent build, where there is nothing large to compress.
+    if (-not $FrameworkDependent) { $publishArgs += '/p:EnableCompressionInSingleFile=true' }
+    dotnet publish @publishArgs -o $publishDir
     if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
 
-    # Single-file publish: the app itself is all inside Decklet.exe. Drop dev-only
-    # payloads; keep the .deps.json/.runtimeconfig.json (the apphost needs them to
-    # locate the shared runtime).
+    # Single-file publish embeds the app and its runtimeconfig/deps into Decklet.exe.
+    # Self-contained native libraries stay next to the exe. Drop dev-only docs.
     Get-ChildItem $publishDir -File |
         Where-Object { $_.Extension -in '.pdb', '.xml' } |
         Remove-Item -Force
@@ -79,7 +89,9 @@ if (-not $SkipPublish) {
 # -- Step 3: compile the installer ------------------------------------------------
 Write-Host ""
 Write-Host "=== Compiling installer ==="
-& $IsccPath "/DAppVersion=$version" "/DSourceDir=$publishDir" $issFile
+$isccArgs = @("/DAppVersion=$version", "/DSourceDir=$publishDir")
+if ($FrameworkDependent) { $isccArgs += '/DFrameworkDependent' }
+& $IsccPath @isccArgs $issFile
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
 $setup = Join-Path $installerDir "out\Decklet-Setup-$version.exe"
