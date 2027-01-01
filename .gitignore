@@ -6,7 +6,6 @@ publish/
 
 # Publish artifacts (regenerate with build-installer.ps1 / build-plugins.ps1)
 publish-framework-dependent/
-publish-self-contained/
 plugins-dist/
 installer/out/
 installer/out-test/
