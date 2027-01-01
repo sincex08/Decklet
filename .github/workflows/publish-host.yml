@@ -77,7 +77,7 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $setup = Get-ChildItem installer/out/Decklet-Setup-*.exe | Select-Object -First 1
-          $notes = "docs/releases/$tag.md"
+          $notes = "release-notes/$tag.md"
           if (-not (Test-Path $notes)) {
             throw "Missing release notes: $notes. Add concise numbered items under 新增功能 and 修复内容."
           }

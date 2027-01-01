@@ -23,7 +23,7 @@ winget install JRSoftware.InnoSetup          # Inno Setup 6.5+，装到 %LOCALAP
 
 | 做什么 | 怎么触发 | 产物 |
 |---|---|---|
-| 发布主程序 | 改 `Decklet.App.csproj` 的 `<Version>` → 在 `docs/releases/v<版本>.md` 写更新说明 → 提交 → 推 tag `v<版本>`（必须与 `<Version>` 一致，否则构建失败） | Release `v<版本>`，附件 `Decklet-Setup-<版本>.exe` |
+| 发布主程序 | 改 `Decklet.App.csproj` 的 `<Version>` → 在 `release-notes/v<版本>.md` 写更新说明 → 提交 → 推 tag `v<版本>`（必须与 `<Version>` 一致，否则构建失败） | Release `v<版本>`，附件 `Decklet-Setup-<版本>.exe` |
 | 发布插件 | 改各插件 `plugin.json` 的 `version` → 提交 → 推 tag `plugins-v<任意序号>`，或 Actions 页手动运行 | 滚动 Release `plugins`：`index.json` + 各插件 zip（旧 zip 会被替换） |
 
 ```powershell
