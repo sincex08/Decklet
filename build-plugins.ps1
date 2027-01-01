@@ -20,7 +20,6 @@ $seedRoot = Join-Path $publishRoot 'plugins\seed'
 $distRoot = Join-Path $repoRoot 'plugins-dist'
 
 $plugins = @(
-    @{ Id = 'decklet.viewip';    Project = 'Decklet.Plugins.ViewIp' },
     @{ Id = 'decklet.runcmd';    Project = 'Decklet.Plugins.RunCmd' },
     @{
         Id = 'decklet.cliphopper'; Project = 'Decklet.Plugins.Cliphopper'

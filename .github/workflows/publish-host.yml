@@ -77,9 +77,15 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $setup = Get-ChildItem installer/out/Decklet-Setup-*.exe | Select-Object -First 1
+          $notes = "docs/releases/$tag.md"
+          if (-not (Test-Path $notes)) {
+            throw "Missing release notes: $notes. Add concise numbered items under 新增功能 and 修复内容."
+          }
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --verify-tag --title $tag --generate-notes --latest
+            gh release create $tag --verify-tag --title $tag --notes-file $notes --latest
+          } else {
+            gh release edit $tag --notes-file $notes --latest
           }
           gh release upload $tag --clobber $setup.FullName
           Write-Host "Attached $($setup.Name) to $tag."

@@ -9,7 +9,7 @@ namespace Decklet.Contracts;
 public sealed class ActionDescriptor
 {
     /// <summary>
-    /// Unique, dot-namespaced identifier (e.g. <c>"decklet.viewip.ipconfig"</c>).
+    /// Unique, dot-namespaced identifier (e.g. <c>"decklet.runcmd.&lt;entry-id&gt;"</c>).
     /// Prefix it with the plugin id to avoid collisions.
     /// </summary>
     public required string TypeId { get; init; }

@@ -276,7 +276,7 @@ public sealed class PluginHostUpdateTests : IDisposable
     // ── Real plugin with a mapped dll ───────────────────────────────────────
 
     /// <summary>
-    /// Replaces the real viewip plugin while it is loaded. Exercises the part a dll-less
+    /// Replaces the real RunCmd plugin while it is loaded. Exercises the part a dll-less
     /// fixture cannot: the collectible context must die so Windows lets the old dll be deleted
     /// before the staged folder is renamed into place. Skipped when the publish output that
     /// holds the seed copy has not been built.
@@ -284,11 +284,11 @@ public sealed class PluginHostUpdateTests : IDisposable
     [Fact]
     public void Update_OfALoadedPlugin_ReleasesTheDll_AndReloadsTheNewVersion()
     {
-        var seed = FindViewIpSeed();
+        var seed = FindRunCmdSeed();
         if (seed is null)
             return;
 
-        const string id = "decklet.viewip";
+        const string id = "decklet.runcmd";
         var installed = Path.Combine(_pluginsDir, id);
         CopyTree(seed, installed);
         using var host = new PluginHost(_pluginsDir);
@@ -301,7 +301,7 @@ public sealed class PluginHostUpdateTests : IDisposable
         var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
         manifest["version"] = "99.0.0";
         File.WriteAllText(manifestPath, manifest.ToJsonString());
-        var zip = Path.Combine(_root, "viewip-99.zip");
+        var zip = Path.Combine(_root, "runcmd-99.zip");
         ZipFile.CreateFromDirectory(build, zip);
 
         var result = host.InstallOrUpdateFromArchive(zip);
@@ -326,15 +326,15 @@ public sealed class PluginHostUpdateTests : IDisposable
     [Fact]
     public void Update_OfALoadedPlugin_LoadsFromAFreshShadowCopy_AndNeverLocksTheInstalledFiles()
     {
-        var seed = FindViewIpSeed();
+        var seed = FindRunCmdSeed();
         if (seed is null)
             return;
 
-        const string id = "decklet.viewip";
+        const string id = "decklet.runcmd";
         var installed = Path.Combine(_pluginsDir, id);
         CopyTree(seed, installed);
         var copiesRoot = Path.Combine(_pluginsDir, ".shadow", id);
-        var installedDll = Path.Combine(installed, "Decklet.Plugins.ViewIp.dll");
+        var installedDll = Path.Combine(installed, "Decklet.Plugins.RunCmd.dll");
 
         using var host = new PluginHost(_pluginsDir);
         host.DiscoverAndLoad();
@@ -357,7 +357,7 @@ public sealed class PluginHostUpdateTests : IDisposable
         var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
         manifest["version"] = "99.0.0";
         File.WriteAllText(manifestPath, manifest.ToJsonString());
-        var zip = Path.Combine(_root, "viewip-99.zip");
+        var zip = Path.Combine(_root, "runcmd-99.zip");
         ZipFile.CreateFromDirectory(build, zip);
 
         var result = host.InstallOrUpdateFromArchive(zip);
@@ -372,7 +372,7 @@ public sealed class PluginHostUpdateTests : IDisposable
         var copies = Directory.GetDirectories(copiesRoot);
         var copy = Assert.Single(copies);
         Assert.Equal(Path.GetDirectoryName(updated.AssemblyPath), copy);
-        Assert.Equal(File.ReadAllBytes(installedDll), File.ReadAllBytes(Path.Combine(copy, "Decklet.Plugins.ViewIp.dll")));
+        Assert.Equal(File.ReadAllBytes(installedDll), File.ReadAllBytes(Path.Combine(copy, "Decklet.Plugins.RunCmd.dll")));
 
         Assert.True(host.Uninstall(id).Success);
         Assert.False(Directory.Exists(copiesRoot));
@@ -386,13 +386,13 @@ public sealed class PluginHostUpdateTests : IDisposable
         using var _ = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
     }
 
-    /// <summary>Locates the staged viewip seed by walking up from the test binaries.</summary>
-    private static string? FindViewIpSeed()
+    /// <summary>Locates the staged RunCmd seed by walking up from the test binaries.</summary>
+    private static string? FindRunCmdSeed()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            var candidate = Path.Combine(dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.viewip");
+            var candidate = Path.Combine(dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.runcmd");
             if (File.Exists(Path.Combine(candidate, "plugin.json")))
                 return candidate;
             dir = dir.Parent;

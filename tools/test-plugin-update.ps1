@@ -13,7 +13,7 @@
 #     Decklet without touching that instance or its settings. The window opens via --settings.
 param(
     [int]$Port = 8765,
-    [string]$Downgrade = 'decklet.viewip',
+    [string]$Downgrade = 'decklet.runcmd',
     [string]$DowngradeVersion = '0.9.0',
     # Any extra plugin ids to copy into the data dir at their published version.
     [string[]]$AlsoInstall = @(),

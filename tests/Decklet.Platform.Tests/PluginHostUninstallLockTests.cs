@@ -30,13 +30,13 @@ public sealed class PluginHostUninstallLockTests : IDisposable
         }
     }
 
-    private static string? FindViewIpSeed()
+    private static string? FindRunCmdSeed()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
             var candidate = Path.Combine(
-                dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.viewip");
+                dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.runcmd");
             if (File.Exists(Path.Combine(candidate, "plugin.json")))
                 return candidate;
             dir = dir.Parent;
@@ -58,27 +58,30 @@ public sealed class PluginHostUninstallLockTests : IDisposable
     [Fact]
     public void Uninstall_AfterRealAssemblyLoaded_DoesNotFailWithAccessDenied()
     {
-        var seed = FindViewIpSeed();
-        Assert.True(seed is not null, "viewip seed must be staged next to the repo root for this test");
+        const string id = "decklet.runcmd";
+        var seed = FindRunCmdSeed();
+        Assert.True(seed is not null, "runcmd seed must be staged next to the repo root for this test");
 
-        var pluginDir = Path.Combine(_pluginsDir, "decklet.viewip");
+        var pluginDir = Path.Combine(_pluginsDir, id);
         CopyDir(seed!, pluginDir);
-        Assert.True(File.Exists(Path.Combine(pluginDir, "Decklet.Plugins.ViewIp.dll")));
+        Assert.True(File.Exists(Path.Combine(pluginDir, "Decklet.Plugins.RunCmd.dll")));
 
         using var host = new PluginHost(_pluginsDir);
         host.DiscoverAndLoad();
 
         // The real assembly must actually be loaded (and thus mapped on Windows).
-        Assert.Contains(host.LoadedPlugins, p => p.Id == "decklet.viewip");
-        Assert.Contains("decklet.viewip.show", host.ActionProviders.Keys);
+        Assert.Contains(host.LoadedPlugins, p => p.Id == id);
+        var enabled = host.SetPluginEnabled(id, true);
+        Assert.True(enabled.Success, enabled.Message);
+        Assert.Contains(host.ActionProviders.Keys, k => k.StartsWith(id + ".", StringComparison.Ordinal));
 
-        var result = host.Uninstall("decklet.viewip");
+        var result = host.Uninstall(id);
 
         Assert.True(result.Success, result.Message);
         Assert.DoesNotContain("拒绝访问", result.Message);
         Assert.DoesNotContain("denied", result.Message.ToLowerInvariant());
         Assert.DoesNotContain("失败", result.Message);
-        Assert.DoesNotContain(host.LoadedPlugins, p => p.Id == "decklet.viewip");
+        Assert.DoesNotContain(host.LoadedPlugins, p => p.Id == id);
 
         // Folder should be gone (either deleted outright, or moved to pending-delete).
         var stillOnDisk = Directory.Exists(pluginDir);
@@ -94,21 +97,22 @@ public sealed class PluginHostUninstallLockTests : IDisposable
     [Fact]
     public void UninstallThenReinstall_Succeeds()
     {
-        var seed = FindViewIpSeed();
-        Assert.True(seed is not null, "viewip seed must be staged next to the repo root for this test");
+        const string id = "decklet.runcmd";
+        var seed = FindRunCmdSeed();
+        Assert.True(seed is not null, "runcmd seed must be staged next to the repo root for this test");
 
-        var pluginDir = Path.Combine(_pluginsDir, "decklet.viewip");
+        var pluginDir = Path.Combine(_pluginsDir, id);
         CopyDir(seed!, pluginDir);
 
         using var host = new PluginHost(_pluginsDir);
         host.DiscoverAndLoad();
-        Assert.True(host.Uninstall("decklet.viewip").Success);
+        Assert.True(host.Uninstall(id).Success);
 
         var reinstall = host.InstallFromFolder(seed!);
         Assert.True(reinstall.Success, reinstall.Message);
-        Assert.Contains(host.LoadedPlugins, p => p.Id == "decklet.viewip");
+        Assert.Contains(host.LoadedPlugins, p => p.Id == id);
 
-        var secondUninstall = host.Uninstall("decklet.viewip");
+        var secondUninstall = host.Uninstall(id);
         Assert.True(secondUninstall.Success, secondUninstall.Message);
     }
 }

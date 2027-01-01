@@ -338,7 +338,7 @@ public sealed class PluginUpdateServiceTests : IDisposable
         var seed = FindPluginBuild();
         if (seed is null) return; // build output not staged; nothing to load
 
-        var dir = Path.Combine(_pluginsDir, "decklet.viewip");
+        var dir = Path.Combine(_pluginsDir, "decklet.runcmd");
         CopyFiles(seed, dir);
         using var host = new PluginHost(_pluginsDir);
         host.Reload();
@@ -534,9 +534,9 @@ public sealed class PluginUpdateServiceTests : IDisposable
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            var candidate = Path.Combine(dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.viewip");
+            var candidate = Path.Combine(dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.runcmd");
             if (File.Exists(Path.Combine(candidate, "plugin.json"))
-                && Directory.GetFiles(candidate, "Decklet.Plugins.ViewIp.dll").Any())
+                && Directory.GetFiles(candidate, "Decklet.Plugins.RunCmd.dll").Any())
                 return candidate;
             dir = dir.Parent;
         }

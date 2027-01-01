@@ -23,7 +23,7 @@ winget install JRSoftware.InnoSetup          # Inno Setup 6.5+，装到 %LOCALAP
 
 | 做什么 | 怎么触发 | 产物 |
 |---|---|---|
-| 发布主程序 | 改 `Decklet.App.csproj` 的 `<Version>` → 提交 → 推 tag `v<版本>`（必须与 `<Version>` 一致，否则构建失败） | Release `v<版本>`，附件 `Decklet-Setup-<版本>.exe` |
+| 发布主程序 | 改 `Decklet.App.csproj` 的 `<Version>` → 在 `docs/releases/v<版本>.md` 写更新说明 → 提交 → 推 tag `v<版本>`（必须与 `<Version>` 一致，否则构建失败） | Release `v<版本>`，附件 `Decklet-Setup-<版本>.exe` |
 | 发布插件 | 改各插件 `plugin.json` 的 `version` → 提交 → 推 tag `plugins-v<任意序号>`，或 Actions 页手动运行 | 滚动 Release `plugins`：`index.json` + 各插件 zip（旧 zip 会被替换） |
 
 ```powershell
@@ -33,6 +33,8 @@ git tag -a plugins-v2 -m "插件更新";     git push origin plugins-v2
 
 应用内更新读取的就是这两个 Release：主程序读 `releases/latest` 里名为 `Decklet-Setup-<版本>.exe` 的附件（校验 GitHub 给的 sha256 `digest`），
 插件读 `releases/download/plugins/index.json`（每项带 sha256 与最低主程序版本）。所以 Release 必须是公开仓库的非预发布版本，且附件名不能改。
+
+Release 说明必须言简意赅：只写 `## 新增功能` 和 `## 修复内容` 两个模块，逐条用 `1.` `2.` 编号，每条一句话说清重点。
 
 ## 安装行为
 
@@ -44,7 +46,7 @@ git tag -a plugins-v2 -m "插件更新";     git push origin plugins-v2
 | 快捷方式 | 开始菜单：Decklet、Decklet 设置（`--settings`） |
 | 依赖 | .NET 10 Desktop Runtime 或更高的主版本（应用显式设置 `<RollForward>Major</RollForward>`）：已安装则跳过；缺失时向导内从微软官方（`aka.ms` 直链）下载并静默安装 .NET 10，需联网 |
 | 升级 | 同 AppId，默认沿用上次安装目录（目录页可改）；若上次取消"开机自启"，会清掉上次写入的 Run 值 |
-| 卸载 | 先向运行中的实例发 `Decklet.exe --exit` 等其退出，再删文件/注册表/快捷方式；`%APPDATA%\Decklet`（设置、日志、插件、蓝牙配置）保留 |
+| 卸载 | 先询问是否保留个人数据（默认保留；删除需再次确认），然后向运行中的实例发 `Decklet.exe --exit` 等待退出，再删文件/注册表/快捷方式。保留的 `%APPDATA%\Decklet`（设置、日志、插件、蓝牙配置）会在同一用户重新安装时自动恢复；只有明确删除才清除该目录 |
 
 ### 运行时检测顺序
 
@@ -59,9 +61,14 @@ git tag -a plugins-v2 -m "插件更新";     git push origin plugins-v2
 ```powershell
 Decklet-Setup-1.0.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="autostart,desktopicon" /LOG="$env:TEMP\decklet-setup.log"
 "%LOCALAPPDATA%\Programs\Decklet\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+
+# 静默卸载并明确清除设置、插件、RunCmd 命令、蓝牙受信任记录和日志
+"%LOCALAPPDATA%\Programs\Decklet\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLEARDATA=1
 ```
 
-注意：开关拼写是 `/VERYSILENT`。`/TASKS=` 里 `!autostart` 表示取消该任务。缺运行时时静默模式会自动下载安装（不弹确认）。
+注意：开关拼写是 `/VERYSILENT`。静默卸载默认保留 `%APPDATA%\Decklet`；只有显式传入 `/CLEARDATA=1` 才删除。该开关不会删除接收文件的目录或你自己的命令引用的文件，仅清理 Decklet 的用户数据目录；删除后重新安装为全新配置。保留数据时，重新安装（同一 Windows 用户）会自动读取设置、已启用插件及插件数据；开机自启、桌面快捷方式仍按安装器任务选项重新选择。
+
+`/TASKS=` 里 `!autostart` 表示取消该任务。缺运行时时静默模式会自动下载安装（不弹确认）。
 PowerShell 下带 `/DIR=` 时要把整个参数括起来：`"/DIR=F:\T-Tools\Decklet"`（`Start-Process -ArgumentList '/DIR="F:\x"'` 这种写法会把引号传坏，安装器以退出码 1 失败）。
 
 ## 调试"缺运行时"分支

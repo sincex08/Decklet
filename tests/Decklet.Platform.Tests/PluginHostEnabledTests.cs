@@ -6,7 +6,7 @@ namespace Decklet.Platform.Tests;
 /// <summary>
 /// Verifies the enable/disable toggle chain that the settings UI calls into:
 /// SetPluginEnabled must persist enabled.json AND rebuild the exposed action providers.
-/// Uses the real staged viewip plugin so provider registration is exercised end to end.
+/// Uses the real staged RunCmd plugin so provider registration is exercised end to end.
 /// </summary>
 public sealed class PluginHostEnabledTests : IDisposable
 {
@@ -29,14 +29,14 @@ public sealed class PluginHostEnabledTests : IDisposable
         }
     }
 
-    /// <summary>Locates the staged viewip seed by walking up from the test binaries.</summary>
-    private static string? FindViewIpSeed()
+    /// <summary>Locates the staged RunCmd seed by walking up from the test binaries.</summary>
+    private static string? FindRunCmdSeed()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
             var candidate = Path.Combine(
-                dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.viewip");
+                dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.runcmd");
             if (File.Exists(Path.Combine(candidate, "plugin.json")))
                 return candidate;
             dir = dir.Parent;
@@ -54,32 +54,42 @@ public sealed class PluginHostEnabledTests : IDisposable
     [Fact]
     public void SetPluginEnabled_TogglesProviderAndPersistsEnabledJson()
     {
-        var seed = FindViewIpSeed();
+        var seed = FindRunCmdSeed();
         if (seed is null)
             return; // seed not staged in this configuration; other tests cover plumbing
 
-        CopyDir(seed, Path.Combine(_pluginsDir, "decklet.viewip"));
+        const string id = "decklet.runcmd";
+        CopyDir(seed, Path.Combine(_pluginsDir, id));
 
         using var host = new PluginHost(_pluginsDir);
         host.DiscoverAndLoad();
 
-        Assert.Contains(host.LoadedPlugins, p => p.Id == "decklet.viewip");
-        Assert.True(host.IsPluginEnabled("decklet.viewip"));
-        Assert.Contains("decklet.viewip.show", host.ActionProviders.Keys);
+        Assert.Contains(host.LoadedPlugins, p => p.Id == id);
+        // RunCmd is not default-enabled; switch it on to exercise the same toggle chain.
+        var enabled = host.SetPluginEnabled(id, true);
+        Assert.True(enabled.Success, enabled.Message);
+        Assert.True(host.IsPluginEnabled(id));
+        // RunCmd exposes one action per configured command (the default IP command on a
+        // fresh profile), so the exact action ids depend on the user's command list.
+        string[] RunCmdActions() => host.ActionProviders.Keys
+            .Where(k => k.StartsWith(id + ".", StringComparison.Ordinal))
+            .ToArray();
+        var actionsWhileEnabled = RunCmdActions();
+        Assert.NotEmpty(actionsWhileEnabled);
 
         // Disable: provider must disappear and enabled.json must be updated.
-        var off = host.SetPluginEnabled("decklet.viewip", false);
+        var off = host.SetPluginEnabled(id, false);
         Assert.True(off.Success, off.Message);
-        Assert.False(host.IsPluginEnabled("decklet.viewip"));
-        Assert.DoesNotContain("decklet.viewip.show", host.ActionProviders.Keys);
+        Assert.False(host.IsPluginEnabled(id));
+        Assert.Empty(RunCmdActions());
 
         var json = File.ReadAllText(Path.Combine(_pluginsDir, "enabled.json"));
-        Assert.DoesNotContain("decklet.viewip", json);
+        Assert.DoesNotContain(id, json);
 
         // Re-enable: provider returns.
-        var on = host.SetPluginEnabled("decklet.viewip", true);
+        var on = host.SetPluginEnabled(id, true);
         Assert.True(on.Success, on.Message);
-        Assert.True(host.IsPluginEnabled("decklet.viewip"));
-        Assert.Contains("decklet.viewip.show", host.ActionProviders.Keys);
+        Assert.True(host.IsPluginEnabled(id));
+        Assert.Equal(actionsWhileEnabled, RunCmdActions());
     }
 }

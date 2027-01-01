@@ -102,6 +102,24 @@ chinesesimplified.RuntimeInstalling=正在安装 .NET Desktop Runtime，请稍�
 english.RuntimeInstalling=Installing the .NET Desktop Runtime, please wait…
 chinesesimplified.SettingsShortcut=Decklet 设置
 english.SettingsShortcut=Decklet Settings
+chinesesimplified.UninstallTitle=卸载 Decklet：是否保留你的个人数据？
+english.UninstallTitle=Uninstall Decklet: keep your personal data?
+chinesesimplified.UninstallPrompt=程序本身会照常卸载。设置、已启用的插件、RunCmd 命令和蓝牙受信任设备都保存在你的用户目录中，保留后重新安装会自动恢复。
+english.UninstallPrompt=The program itself will be uninstalled normally. Settings, enabled plugins, RunCmd commands, and trusted Bluetooth devices are stored in your user profile and will be restored automatically if you keep them and reinstall later.
+chinesesimplified.UninstallKeep=保留数据并卸载（推荐）%n设置、插件和配对记录会保留，下次安装时自动恢复。
+english.UninstallKeep=Keep data and uninstall (recommended)%nSettings, plugins, and paired devices are kept for the next installation.
+chinesesimplified.UninstallDelete=删除数据并卸载…%n清除全部设置、插件、配对记录和日志。此操作无法撤销。
+english.UninstallDelete=Delete data and uninstall...%nRemove all settings, plugins, paired devices, and logs. This cannot be undone.
+chinesesimplified.UninstallConfirmTitle=确定要删除 Decklet 的个人数据吗？
+english.UninstallConfirmTitle=Delete your Decklet personal data?
+chinesesimplified.UninstallConfirmPrompt=将同时清除 %1 中的设置、已安装插件、蓝牙受信任设备记录和日志。卸载后无法恢复。
+english.UninstallConfirmPrompt=This permanently removes settings, installed plugins, trusted Bluetooth devices, and logs from %1. The data cannot be recovered after uninstalling.
+chinesesimplified.UninstallConfirmDelete=删除数据并卸载%n同时清除所有 Decklet 设置和个人数据。
+english.UninstallConfirmDelete=Delete data and uninstall%nRemove all Decklet settings and personal data.
+chinesesimplified.UninstallBack=返回%n回到上一步重新选择。
+english.UninstallBack=Go back%nReturn to the previous choice.
+chinesesimplified.UninstallCleanFailed=Decklet 程序已卸载，但部分个人数据未能删除：%n%n%1%n%n请关闭可能占用这些文件的程序后手动删除该目录。
+english.UninstallCleanFailed=Decklet was uninstalled, but some personal data could not be removed:%n%n%1%n%nClose any program that may be using these files, then delete this folder manually.
 
 [Types]
 Name: "full"; Description: "{cm:TypeFull}"
@@ -135,7 +153,8 @@ Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: ShouldRelaunchAfterUpdate
 Filename: "{app}\{#AppExeName}"; Parameters: "--exit"; Flags: runhidden waituntilterminated; RunOnceId: "ExitDecklet"
 
 [UninstallDelete]
-; 用户数据（%APPDATA%\Decklet：设置、日志、已安装插件、蓝牙配置）保留，不随卸载删除。
+; 这里的 logs 位于安装目录；用户数据（%APPDATA%\Decklet：设置、日志、已安装插件、蓝牙配置）
+; 的删除由下方卸载脚本按用户选择决定，默认保留。
 Type: filesandordirs; Name: "{app}\logs"
 
 [Code]
@@ -149,6 +168,7 @@ const
 var
   RuntimeDownloadPage: TDownloadWizardPage;
   RuntimeInstalledBySetup: Boolean;
+  RemoveUserData: Boolean;
 
 // ── 静默更新 ──────────────────────────────────────────────────────────────
 // Decklet 检查到新版本后下载安装包并以 "/SILENT /NORESTART /UPDATE=1" 启动：不显示任何
@@ -381,4 +401,98 @@ begin
   if not IsRuntimeInstalled() then
     S := S + Msg('RuntimeDownloadDesc') + NewLine;
   Result := S;
+end;
+
+// ── 卸载时保留或删除用户数据 ────────────────────────────────────────────────
+// 交互式卸载默认保留 %APPDATA%\Decklet；用户明确选择“删除数据并卸载”并在二次确认中
+// 再次同意后才删除。静默卸载一律保留，除非显式传入 /CLEARDATA=1。升级安装不会触发
+// 卸载器，因此不会出现这个对话框。
+
+function InitializeUninstall(): Boolean;
+var
+  Choice: Integer;
+begin
+  RemoveUserData := False;
+  Result := True;
+
+  // 显式命令行参数等同于用户已经作出的删除确认，即使是交互式卸载也不再追问。
+  if ExpandConstant('{param:CLEARDATA|0}') = '1' then
+  begin
+    RemoveUserData := True;
+    Log('Uninstall: /CLEARDATA=1 specified; user data will be removed.');
+    Exit;
+  end;
+
+  // 无交互的卸载（/SILENT、/VERYSILENT）不弹框，默认保留数据。
+  if UninstallSilent then
+  begin
+    Log('Uninstall: silent mode; user data will be kept by default.');
+    Exit;
+  end;
+
+  repeat
+    Choice := TaskDialogMsgBox(
+      Msg('UninstallTitle'),
+      Msg('UninstallPrompt'),
+      mbConfirmation, MB_YESNOCANCEL, [Msg('UninstallKeep'), Msg('UninstallDelete')],
+      IDYES);
+    if Choice = IDYES then
+    begin
+      Log('Uninstall: user chose to keep personal data.');
+      Exit;
+    end;
+    if Choice = IDCANCEL then
+    begin
+      Log('Uninstall: cancelled by user.');
+      Result := False;
+      Exit;
+    end;
+    if Choice = IDNO then
+    begin
+      // 删除不可撤销：必须再次明确确认。把“返回”放在第一位并设为默认，键盘焦点
+      // 和误按回车都落在安全选项上；只有明确选择第二位“删除”才继续。
+      if TaskDialogMsgBox(
+        Msg('UninstallConfirmTitle'),
+        FmtMessage(Msg('UninstallConfirmPrompt'), [ExpandConstant('{userappdata}\Decklet')]),
+        mbError, MB_YESNO, [Msg('UninstallBack'), Msg('UninstallConfirmDelete')],
+        IDYES) = IDNO then
+      begin
+        RemoveUserData := True;
+        Log('Uninstall: user confirmed removal of personal data.');
+        Exit;
+      end;
+    end;
+  until False;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DataDir: String;
+begin
+  // 放在卸载完成后：此时 [UninstallRun] 已经等待 Decklet.exe --exit 退出，程序不会再写回设置。
+  if CurUninstallStep = usPostUninstall then
+  begin
+    DataDir := ExpandConstant('{userappdata}\Decklet');
+    if not RemoveUserData then
+    begin
+      Log('Uninstall: keeping user data at ' + DataDir + '.');
+      Exit;
+    end;
+
+    if not DirExists(DataDir) then
+    begin
+      Log('Uninstall: user data directory not present: ' + DataDir + '.');
+      Exit;
+    end;
+
+    Log('Uninstall: removing user data directory ' + DataDir + '.');
+    if not DelTree(DataDir, True, True, True) then
+    begin
+      Log('Uninstall: failed to remove user data directory ' + DataDir + '.');
+      if not UninstallSilent then
+        MsgBox(FmtMessage(Msg('UninstallCleanFailed'), [DataDir]), mbError, MB_OK);
+    end
+    else
+      Log('Uninstall: removed user data directory ' + DataDir + '.');
+  end;
 end;

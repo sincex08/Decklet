@@ -111,13 +111,13 @@ public sealed class PluginHostSeedTests : IDisposable
 
     private static void Seed(PluginHost host) => host.SeedPreinstalledPlugins();
 
-    /// <summary>Locates the staged viewip seed by walking up from the test binaries.</summary>
-    private static string? FindViewIpSeed()
+    /// <summary>Locates the staged RunCmd seed by walking up from the test binaries.</summary>
+    private static string? FindRunCmdSeed()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            var candidate = Path.Combine(dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.viewip");
+            var candidate = Path.Combine(dir.FullName, "publish-framework-dependent", "plugins", "seed", "decklet.runcmd");
             if (File.Exists(Path.Combine(candidate, "plugin.json")))
                 return candidate;
             dir = dir.Parent;
@@ -186,7 +186,8 @@ public sealed class PluginHostSeedTests : IDisposable
 
         var enabled = ReadEnabledIds();
         Assert.Contains(PluginId, enabled);
-        Assert.Contains("decklet.viewip", enabled);
+        // Only manifests marked defaultEnabled opt in; the old hard-coded seed id is gone.
+        Assert.DoesNotContain("decklet.viewip", enabled);
     }
 
     [Fact]
@@ -195,7 +196,7 @@ public sealed class PluginHostSeedTests : IDisposable
         // An existing installation whose enabled.json predates this plugin.
         File.WriteAllText(
             Path.Combine(_pluginsDir, "enabled.json"),
-            """{"enabled":["decklet.viewip"]}""",
+            """{"enabled":["decklet.existing"]}""",
             Encoding.UTF8);
         StageSeed("1.0.0", "v1", defaultEnabled: true);
         using var host = CreateHost();
@@ -217,7 +218,7 @@ public sealed class PluginHostSeedTests : IDisposable
         // The user switches it off through the settings page; the installed folder stays.
         File.WriteAllText(
             Path.Combine(_pluginsDir, "enabled.json"),
-            """{"enabled":["decklet.viewip"]}""",
+            """{"enabled":["decklet.existing"]}""",
             Encoding.UTF8);
 
         Seed(host);
@@ -247,17 +248,17 @@ public sealed class PluginHostSeedTests : IDisposable
 
     /// <summary>
     /// Seeding also runs on in-session reloads; a plugin whose assembly is mapped must not
-    /// have its files swapped underneath it. Uses the real staged viewip plugin so the dll
+    /// have its files swapped underneath it. Uses the real staged RunCmd plugin so the dll
     /// is actually loaded.
     /// </summary>
     [Fact]
     public void Seed_PluginLoadedInSession_UpdateIsDeferredToNextLaunch()
     {
-        var seed = FindViewIpSeed();
+        var seed = FindRunCmdSeed();
         if (seed is null)
             return; // seed not staged in this configuration; other tests cover plumbing
 
-        var id = "decklet.viewip";
+        const string id = "decklet.runcmd";
         var installed = Path.Combine(_pluginsDir, id);
         CopyFiles(seed, installed);
 

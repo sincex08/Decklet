@@ -13,7 +13,6 @@
   </Folder>
   <Folder Name="/src/Plugins/">
     <Project Path="src/Plugins/Decklet.Plugins.Cliphopper/Decklet.Plugins.Cliphopper.csproj" />
-    <Project Path="src/Plugins/Decklet.Plugins.ViewIp/Decklet.Plugins.ViewIp.csproj" />
     <Project Path="src/Plugins/Decklet.Plugins.RunCmd/Decklet.Plugins.RunCmd.csproj" />
   </Folder>
   <Folder Name="/tests/">

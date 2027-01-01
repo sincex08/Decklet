@@ -1,123 +1,118 @@
 using System.IO;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Decklet.Plugins.RunCmd;
 
-/// <summary>One user-configured "run a command in a directory" panel button.</summary>
+/// <summary>
+/// One configured command: what the panel button shows and what is run in which directory.
+/// </summary>
 public sealed class CommandEntry
 {
-    /// <summary>Stable identifier (GUID, "N" format). Drives the panel action TypeId.</summary>
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
-
-    /// <summary>Panel button label, e.g. "启动 nginx".</summary>
     public string Name { get; set; } = string.Empty;
-
-    /// <summary>Emoji shown on the panel button.</summary>
     public string Icon { get; set; } = "🚀";
-
-    /// <summary>Working directory the command runs in. Required.</summary>
     public string Directory { get; set; } = string.Empty;
-
-    /// <summary>"cmd" or "powershell".</summary>
     public string Shell { get; set; } = "cmd";
-
-    /// <summary>Command text passed through to the shell, e.g. "start /b nginx".</summary>
     public string Command { get; set; } = string.Empty;
-
-    /// <summary>true �?keep the terminal open after the command finishes (/k, -NoExit).</summary>
     public bool KeepOpen { get; set; } = true;
-
-    /// <summary>true �?launch elevated (UAC prompt).</summary>
     public bool Elevated { get; set; }
 }
 
 /// <summary>
-/// Persists the plugin's command list as
-/// <c>%APPDATA%\Decklet\plugins\decklet.runcmd\commands.json</c> (same convention as the
-/// other plugins' settings.json). Uninstalling the plugin removes the config with it.
+/// Persists the command list to %APPDATA%\Decklet\plugins\decklet.runcmd\commands.json.
+/// A missing file starts with one useful default (view this machine's IP configuration).
 /// </summary>
 public static class CommandStore
 {
-    private const string PluginDirName = "decklet.runcmd";
+    private const string LegacySeedName = "示例命令";
+    private const string LegacySeedCommand = "echo hello from Decklet";
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-    };
+    public static string SettingsDirectory { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "Decklet", "plugins", "decklet.runcmd");
 
-    public static string AppDataSettingsPath
-    {
-        get
-        {
-            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            return Path.Combine(appData, "Decklet", "plugins", PluginDirName, "commands.json");
-        }
-    }
+    public static string SettingsPath { get; } = Path.Combine(SettingsDirectory, "commands.json");
 
-    /// <summary>
-    /// Loads the list. A missing file yields the seed example (a neutral example) so a
-    /// fresh install shows a working, editable sample; a corrupt file falls back to empty.
-    /// </summary>
     public static List<CommandEntry> Load()
     {
-        var path = AppDataSettingsPath;
+        if (!File.Exists(SettingsPath))
+            return new List<CommandEntry> { SeedEntry() };
+
         try
         {
-            if (!File.Exists(path))
+            var json = File.ReadAllText(SettingsPath, Encoding.UTF8);
+            var entries = JsonSerializer.Deserialize(json, CommandJsonContext.Default.ListCommandEntry);
+            if (entries is null)
+                return new List<CommandEntry>();
+
+            // The very first seed was a meaningless demo. Treat an untouched copy of it as
+            // "not configured yet" so updating users get the useful default instead.
+            if (entries.Count == 1
+                && string.Equals(entries[0].Name, LegacySeedName, StringComparison.Ordinal)
+                && string.Equals(entries[0].Command, LegacySeedCommand, StringComparison.Ordinal))
             {
-                return [SeedEntry()];
+                return new List<CommandEntry> { SeedEntry() };
             }
 
-            var json = File.ReadAllText(path);
-            var entries = JsonSerializer.Deserialize<List<CommandEntry>>(json, JsonOptions);
-            return entries ?? [];
+            return entries;
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            // Returning [] used to silently REPLACE the user's command list with the seed
-            // on the next save. Park the unreadable file next to itself instead so it can
-            // be recovered by hand.
-            TryParkCorruptFile(path);
-            return [];
-        }
-    }
-
-    private static void TryParkCorruptFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Move(path, $"{path}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}");
-        }
-        catch
-        {
-            // Nothing more we can do; the original stays in place.
+            TryParkCorruptFile();
+            return new List<CommandEntry>();
         }
     }
 
     public static void Save(IReadOnlyList<CommandEntry> entries)
     {
-        var path = AppDataSettingsPath;
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        File.WriteAllText(path, JsonSerializer.Serialize(entries, JsonOptions));
+        Directory.CreateDirectory(SettingsDirectory);
+        var json = JsonSerializer.Serialize(entries.ToList(), CommandJsonContext.Default.ListCommandEntry);
+        File.WriteAllText(SettingsPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 
-    /// <summary>The sample shipped on first run �?a harmless placeholder to edit.</summary>
+    /// <summary>The default command for a fresh install: show this machine's IP configuration.</summary>
     public static CommandEntry SeedEntry() => new()
     {
-        Id = Guid.NewGuid().ToString("N"),
-        Name = "示例命令",
-        Icon = "🟢",
+        Name = "查看本机 IP",
+        Icon = "🌐",
         Directory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         Shell = "cmd",
-        Command = "echo hello from Decklet",
+        Command = "ipconfig /all",
         KeepOpen = true,
         Elevated = false,
     };
+
+    private static void TryParkCorruptFile()
+    {
+        try
+        {
+            if (!File.Exists(SettingsPath))
+                return;
+            var parked = Path.Combine(
+                SettingsDirectory,
+                $"commands.json.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}");
+            File.Move(SettingsPath, parked, overwrite: true);
+        }
+        catch
+        {
+            // Best effort only; loading already fell back to an empty list.
+        }
+    }
+}
+
+/// <summary>
+/// Source-generated (reflection-free) serialization for the command list. Reflective
+/// System.Text.Json caches its metadata in process-wide tables, which keeps a collectible
+/// plugin load context alive and the old DLL locked after an update; typed metadata generated
+/// here carries no such root.
+/// </summary>
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true,
+    WriteIndented = true)]
+[JsonSerializable(typeof(List<CommandEntry>))]
+internal partial class CommandJsonContext : JsonSerializerContext
+{
 }

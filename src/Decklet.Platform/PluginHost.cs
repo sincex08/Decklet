@@ -416,7 +416,8 @@ public sealed class PluginHost : IDisposable
 
     /// <summary>
     /// Copies plugin folders from the seed locations into <c>&lt;pluginsRootDir&gt;/</c> and
-    /// creates enabled.json containing only <c>decklet.viewip</c> when it does not exist.
+    /// creates enabled.json containing only the plugins marked default-enabled in their
+    /// manifests when it does not exist.
     /// Runs on every discovery so plugins added to the seed by a newer build reach existing
     /// installs too. An installed seed plugin is refreshed when the shipped copy has a
     /// higher version, or the same version with different content while the installed
@@ -575,10 +576,7 @@ public sealed class PluginHost : IDisposable
             var enabledPath = Path.Combine(_pluginsRootDir, EnabledFileName);
             if (!File.Exists(enabledPath))
             {
-                var initialEnabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                {
-                    "decklet.viewip",
-                };
+                var initialEnabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var seedDir in GetSeedDirectories())
                 {
                     if (!Directory.Exists(seedDir))
